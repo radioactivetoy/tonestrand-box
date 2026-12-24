@@ -748,6 +748,16 @@ static const char *begin(uint32_t secs, bool play, int clock, bool recfirst, uin
     return NULL;
 }
 
+/* ,"wifi":{...}: how often the box lost its router since boot and why the last time (reason codes: esp_wifi_types.h) */
+static int wifi_json(char *out, size_t cap)
+{
+    uint32_t cnt, ago;
+    int reason;
+    tonerelay_wifi_diag(&cnt, &reason, &ago);
+    return snprintf(out, cap, ",\"wifi\":{\"disconnects\":%lu,\"last_reason\":%d,\"last_s_ago\":%lu}", (unsigned long)cnt, reason,
+                    (unsigned long)ago);
+}
+
 static esp_err_t err_reply(httpd_req_t *req, const char *status, const char *code, const char *msg)
 {
     char out[200];
@@ -805,6 +815,7 @@ static esp_err_t status_api(httpd_req_t *req)
                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    n += wifi_json(b + n, 4096 - n);
     n += snprintf(b + n, 4096 - n, ",\"stream\":{\"found\":%s,\"speed\":\"%s\",\"interface\":%u,\"alt\":%u,\"endpoint\":%u,\"mps\":%u,\"interval\":%u,"
                   "\"channels\":%u,\"slot_bytes\":%u,\"bits\":%u,\"playback_found\":%s}",
                   s_rec.found ? "true" : "false", s_speed, s_rec.iface, s_rec.alt, s_rec.ep, s_rec.mps, s_rec.interval, s_rec.nch, s_rec.slot,
@@ -980,6 +991,7 @@ static esp_err_t api_status(httpd_req_t *req)
         }
         n += snprintf(b + n, 2048 - n, "]");
     }
+    n += wifi_json(b + n, 2048 - n);
     if (st == ST_ERROR || partial_error) {
         n += snprintf(b + n, 2048 - n, ",\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}", s_code[0] ? s_code : "usb_failed", s_err);
     } else {

@@ -39,6 +39,7 @@ All calls need the same `Authorization: Bearer <token>` as `/raw` and `/api/rela
 
 - `state`: `idle` (nothing yet or discarded), `recording`, `ready` (clip complete enough to fetch), `error`.
 - `levels` are the Box's own measurement in dBFS over the whole clip (silence is -200). `quality.dropouts` counts gaps of one or more missing 125 µs slots; `missing_ms` is the audio shorter than the clock time. A clip with `dropouts` above 0 is still returned: the client decides.
+- `wifi` is a diagnostic: how often the Box lost its router since it started, the reason code of the last time and how long ago. A client may ignore it.
 - While `recording`, `frames` grows and `quality`/`levels` are absent. In `error`, `error` is `{"code":"...","message":"..."}` (codes below) and a partial clip can exist (then `frames` is above 0).
 - Which pair is which (processed, dry) is the client's knowledge of the pedal (HX Stomp: 1/2 processed, 5/6 dry guitar). The Box does not interpret.
 
