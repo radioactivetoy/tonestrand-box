@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <sys/socket.h>
 #include <string.h>
 #include <strings.h>
 
@@ -897,6 +898,67 @@ static int fmt_db(char *out, size_t cap, double db)
 }
 
 #if CONFIG_TONERELAY_AUDIO_TEST
+/* Bench for the sending speed (docs/dev/audio-test.md): sends `kb` KiB of a test pattern and nothing else, to see which stage limits it.
+ *   mode=sock   send() straight on the socket (no HTTP chunking)       src=int  from a buffer in internal RAM
+ *   mode=chunk  httpd_resp_send_chunk, like /api/audio/chunk           src=psram from a buffer in PSRAM
+ * `blk` is the size of each send (bytes, default 12288). The time is measured by the client. */
+static esp_err_t blast_api(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reply(req, "401 Unauthorized", "{\"ok\":false,\"error\":\"unauthorized\"}");
+    }
+    char q[96], mode[8] = "sock", src[8] = "int";
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        httpd_query_key_value(q, "mode", mode, sizeof(mode));
+        httpd_query_key_value(q, "src", src, sizeof(src));
+    }
+    int kb = query_int(req, "kb", 1024), blk = query_int(req, "blk", 12288);
+    kb = kb < 1 ? 1 : kb > 8192 ? 8192 : kb;
+    blk = blk < 512 ? 512 : blk > 65536 ? 65536 : blk;
+    bool psram = strcmp(src, "psram") == 0, sock = strcmp(mode, "sock") == 0;
+    uint8_t *buf = heap_caps_malloc((size_t)blk, psram ? (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!buf) {
+        return err_reply(req, "500 Internal Server Error", "no_memory", "out of memory");
+    }
+    for (int i = 0; i < blk; i++) {
+        buf[i] = (uint8_t)(i * 7);
+    }
+    size_t total = (size_t)kb * 1024, sent = 0;
+    int fd = httpd_req_to_sockfd(req);
+    esp_err_t e = ESP_OK;
+    if (sock) {
+        char hdr[128];
+        int hl = snprintf(hdr, sizeof(hdr), "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %lu\r\nConnection: keep-alive\r\n\r\n",
+                          (unsigned long)total);
+        send(fd, hdr, (size_t)hl, 0);
+    } else {
+        httpd_resp_set_type(req, "application/octet-stream");
+    }
+    while (sent < total && e == ESP_OK) {
+        size_t n = total - sent > (size_t)blk ? (size_t)blk : total - sent;
+        if (sock) {
+            size_t off = 0;
+            while (off < n) {
+                int r = send(fd, buf + off, n - off, 0);
+                if (r <= 0) {
+                    e = ESP_FAIL;
+                    break;
+                }
+                off += (size_t)r;
+            }
+        } else {
+            e = httpd_resp_send_chunk(req, (const char *)buf, (ssize_t)n);
+        }
+        sent += n;
+    }
+    if (!sock && e == ESP_OK) {
+        e = httpd_resp_send_chunk(req, NULL, 0);
+    }
+    heap_caps_free(buf);
+    return e;
+}
+
+#if CONFIG_TONERELAY_AUDIO_TEST
 static esp_err_t status_api(httpd_req_t *req)
 {
     if (!authorized(req)) {
@@ -1264,6 +1326,8 @@ void tonerelay_audcap_register(void *handle)
     httpd_register_uri_handler(srv, &start);
     httpd_register_uri_handler(srv, &status);
     httpd_register_uri_handler(srv, &wav);
+    const httpd_uri_t blast = {.uri = "/api/audiotest/blast", .method = HTTP_GET, .handler = blast_api};
+    httpd_register_uri_handler(srv, &blast);
     ESP_LOGW(TAG, "AUDIO TEST build: /api/audiotest/* is available (nothing runs until a start request)");
 #endif
 }
