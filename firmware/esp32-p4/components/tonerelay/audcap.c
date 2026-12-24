@@ -1,0 +1,754 @@
+#include "tonerelay.h"
+
+#include "sdkconfig.h"
+
+#if CONFIG_TONERELAY_AUDIO_TEST
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "audcap_core.h"
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "usb/usb_host.h"
+
+/*
+ * USB audio capture TEST (not a feature): can the box record the HX Stomp's USB audio, and does the recording stay complete while the
+ * pedal is being edited? See docs/dev/audio-test.md.
+ *
+ * It records a few seconds of the pedal's recording stream (USB Audio Class 2.0, all 8 channels, 24-bit in 4-byte slots, 48 kHz) into
+ * PSRAM, counts every microframe that did not deliver audio, and serves the result over HTTP (/api/audiotest/*, bearer token like
+ * /api/relay) so a PC can fetch it as WAV. It is a separate USB client that touches only the audio streaming interface (and, with
+ * play=1, the playback one): the editing session (interface 0) is not involved, and nothing is written to the pedal.
+ * Nothing runs until POST /api/audiotest/start. IDF's host library does not send SET_INTERFACE when an interface is claimed; this file does.
+ */
+
+#define TAG "audcap"
+#define VID 0x0E41
+#define RATE 48000
+#define NXFER 4                /* transfers in flight on each endpoint */
+#define PKTS 32                /* microframes (125 us) in each: 4 ms; the host controller's list holds at most 61 at interval 1 */
+#define DEF_SECONDS 5
+#define MAX_SECONDS 10
+#define NO_AUDIO_MS 1500       /* nothing but empty packets for this long: give up */
+#define NCH_MAX 8
+
+typedef struct {
+    bool found;
+    uint8_t iface, alt, ep, interval, nch, slot, bits;
+    uint16_t mps;
+} stream_t;
+
+typedef enum { ST_IDLE = 0, ST_RUNNING, ST_DONE, ST_ERROR } state_t;
+
+static volatile state_t s_state;
+static volatile bool s_leaked;   /* a run could not get its transfers back: nothing else is safe until the box restarts */
+static char s_err[160];
+static stream_t s_rec, s_play;
+static char s_speed[4];
+static uint32_t s_seconds;
+static bool s_play_on;
+
+static audcap_store_t s_store;
+static audcap_stats_t s_stats;
+static audcap_align_t s_align;
+static audcap_level_t s_lv[NCH_MAX];
+static uint32_t s_nch;
+
+static uint32_t s_wall_ms;
+static uint32_t s_cb_count, s_xfer_fail, s_submit_fail, s_max_cb_gap_us, s_out_bad;
+static int64_t s_last_cb_us;
+static int s_min_in_flight;
+static bool s_edit_open;                 /* an editing session (interface 0) was open when the recording started */
+static uint32_t s_edit_in, s_edit_out;   /* editing packets that went by during the recording */
+
+static usb_host_client_handle_t s_client;
+static usb_device_handle_t s_dev;
+static usb_transfer_t *s_in[NXFER];
+static usb_transfer_t *s_out[NXFER];
+static volatile int s_in_flight, s_out_flight;
+static volatile bool s_stop, s_gone;
+static uint16_t s_mirror[PKTS];          /* bytes the last IN transfer delivered per microframe: what implicit feedback asks to send back */
+
+static void set_err(const char *msg)
+{
+    snprintf(s_err, sizeof(s_err), "%s", msg);
+}
+
+/* -- descriptors ------------------------------------------------------------------------------ */
+
+/* Fills `rec` (isochronous IN) and `play` (isochronous OUT) from the first audio streaming interface alternate setting that has such
+ * an endpoint, and reads the channel count and sample format from its class-specific descriptors (UAC 2.0 layout). */
+static void find_streams(const usb_config_desc_t *cfg, stream_t *rec, stream_t *play)
+{
+    const uint8_t *p = (const uint8_t *)cfg;
+    int total = cfg->wTotalLength;
+    uint8_t iface = 0, alt = 0, nch = 0, slot = 0, bits = 0;
+    bool as = false;
+    memset(rec, 0, sizeof(*rec));
+    memset(play, 0, sizeof(*play));
+    for (int i = 0; i + 2 <= total;) {
+        uint8_t len = p[i], type = p[i + 1];
+        if (len < 2 || i + len > total) {
+            break;
+        }
+        if (type == USB_B_DESCRIPTOR_TYPE_INTERFACE && len >= 9) {
+            iface = p[i + 2];
+            alt = p[i + 3];
+            as = p[i + 5] == 0x01 && p[i + 6] == 0x02; /* audio, streaming */
+            nch = slot = bits = 0;
+        } else if (type == 0x24 && as && len >= 11 && p[i + 2] == 0x01) { /* AS_GENERAL */
+            nch = p[i + 10];
+        } else if (type == 0x24 && as && len >= 6 && p[i + 2] == 0x02) { /* FORMAT_TYPE */
+            slot = p[i + 4];
+            bits = p[i + 5];
+        } else if (type == USB_B_DESCRIPTOR_TYPE_ENDPOINT && as && alt > 0 && len >= 7 && (p[i + 3] & 0x03) == 0x01) {
+            stream_t *s = (p[i + 2] & 0x80) ? rec : play;
+            if (!s->found) {
+                s->found = true;
+                s->iface = iface;
+                s->alt = alt;
+                s->ep = p[i + 2];
+                s->mps = (uint16_t)((p[i + 4] | (p[i + 5] << 8)) & 0x7FF);
+                s->interval = p[i + 6];
+                s->nch = nch ? nch : NCH_MAX;
+                s->slot = slot ? slot : 4;
+                s->bits = bits ? bits : 24;
+            }
+        }
+        i += len;
+    }
+}
+
+/* -- USB -------------------------------------------------------------------------------------- */
+
+static void client_event(const usb_host_client_event_msg_t *msg, void *arg)
+{
+    (void)arg;
+    if (msg->event == USB_HOST_CLIENT_EVENT_DEV_GONE && s_dev && msg->dev_gone.dev_hdl == s_dev) {
+        s_gone = true;
+        s_stop = true;
+    }
+}
+
+static void ctrl_cb(usb_transfer_t *x)
+{
+    *(volatile bool *)x->context = true;
+}
+
+/* SET_INTERFACE. The caller's task is the one that delivers callbacks, so this pumps events instead of blocking. */
+static bool set_interface(uint8_t iface, uint8_t alt)
+{
+    usb_transfer_t *x = NULL;
+    if (usb_host_transfer_alloc(sizeof(usb_setup_packet_t), 0, &x) != ESP_OK) {
+        return false;
+    }
+    volatile bool done = false;
+    usb_setup_packet_t *s = (usb_setup_packet_t *)x->data_buffer;
+    s->bmRequestType = USB_BM_REQUEST_TYPE_DIR_OUT | USB_BM_REQUEST_TYPE_TYPE_STANDARD | USB_BM_REQUEST_TYPE_RECIP_INTERFACE;
+    s->bRequest = USB_B_REQUEST_SET_INTERFACE;
+    s->wValue = alt;
+    s->wIndex = iface;
+    s->wLength = 0;
+    x->num_bytes = sizeof(usb_setup_packet_t);
+    x->device_handle = s_dev;
+    x->bEndpointAddress = 0;
+    x->callback = ctrl_cb;
+    x->context = (void *)&done;
+    x->timeout_ms = 1000;
+    if (usb_host_transfer_submit_control(s_client, x) != ESP_OK) {
+        usb_host_transfer_free(x);
+        return false;
+    }
+    for (int i = 0; i < 150 && !done; i++) {
+        usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
+    }
+    bool ok = done && x->status == USB_TRANSFER_STATUS_COMPLETED;
+    if (done) {
+        usb_host_transfer_free(x); /* a transfer that never came back is left alone: freeing it would crash the host stack */
+    }
+    return ok;
+}
+
+static void out_submit(usb_transfer_t *x)
+{
+    x->context = (void *)1;
+    s_out_flight++;
+    if (usb_host_transfer_submit(x) != ESP_OK) {
+        s_out_flight--;
+        x->context = NULL;
+    }
+}
+
+static void out_cb(usb_transfer_t *x)
+{
+    s_out_flight--;
+    x->context = NULL;
+    if (x->status != USB_TRANSFER_STATUS_COMPLETED) {
+        return;
+    }
+    for (int i = 0; i < x->num_isoc_packets; i++) {
+        if (x->isoc_packet_desc[i].status != USB_TRANSFER_STATUS_COMPLETED) {
+            s_out_bad++;
+        }
+    }
+}
+
+/* The recording stream is the playback stream's clock (implicit feedback): each microframe sends back as many silent frames as the
+ * pedal just delivered. */
+static void mirror_out(void)
+{
+    uint32_t fb = (uint32_t)s_rec.nch * s_rec.slot;
+    for (int k = 0; k < NXFER; k++) {
+        usb_transfer_t *x = s_out[k];
+        if (x->context) {
+            continue;
+        }
+        int total = 0;
+        for (int i = 0; i < PKTS; i++) {
+            uint32_t n = s_mirror[i] / fb * fb;
+            if (n > s_play.mps) {
+                n = s_play.mps;
+            }
+            x->isoc_packet_desc[i].num_bytes = (int)n;
+            total += (int)n;
+        }
+        if (total > 0) {
+            x->num_bytes = total;
+            out_submit(x);
+        }
+        return;
+    }
+}
+
+static void in_cb(usb_transfer_t *x)
+{
+    s_in_flight--;
+    int64_t now = esp_timer_get_time();
+    if (s_last_cb_us && (uint32_t)(now - s_last_cb_us) > s_max_cb_gap_us) {
+        s_max_cb_gap_us = (uint32_t)(now - s_last_cb_us);
+    }
+    s_last_cb_us = now;
+    s_cb_count++;
+    if (s_in_flight < s_min_in_flight) {
+        s_min_in_flight = s_in_flight;
+    }
+    if (s_stop) {
+        return; /* stopping: what comes back now is cancelled, not a dropout */
+    }
+    if (x->status != USB_TRANSFER_STATUS_COMPLETED) {
+        s_xfer_fail++;
+        if (x->status == USB_TRANSFER_STATUS_NO_DEVICE) {
+            s_gone = true;
+            s_stop = true;
+        }
+        return;
+    }
+    uint32_t fb = (uint32_t)s_rec.nch * s_rec.slot;
+    for (int i = 0; i < x->num_isoc_packets; i++) {
+        const usb_isoc_packet_desc_t *d = &x->isoc_packet_desc[i];
+        bool ok = d->status == USB_TRANSFER_STATUS_COMPLETED;
+        uint32_t n = ok ? (uint32_t)d->actual_num_bytes : 0;
+        audcap_stats_packet(&s_stats, ok, n, fb);
+        if (n) {
+            audcap_store_append(&s_store, x->data_buffer + (size_t)i * s_rec.mps, n);
+        }
+        s_mirror[i] = (uint16_t)n;
+    }
+    if (s_store.full) {
+        s_stop = true;
+        return;
+    }
+    if (s_play_on) {
+        mirror_out();
+    }
+    s_in_flight++;
+    if (usb_host_transfer_submit(x) != ESP_OK) {
+        s_in_flight--;
+        s_submit_fail++;
+    }
+}
+
+static usb_device_handle_t open_pedal(void)
+{
+    uint8_t addrs[8];
+    int n = 0;
+    if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) != ESP_OK) {
+        return NULL;
+    }
+    for (int i = 0; i < n; i++) {
+        usb_device_handle_t dev = NULL;
+        if (usb_host_device_open(s_client, addrs[i], &dev) != ESP_OK) {
+            continue;
+        }
+        const usb_device_desc_t *desc = NULL;
+        const usb_config_desc_t *cfg = NULL;
+        if (usb_host_get_device_descriptor(dev, &desc) == ESP_OK && desc->idVendor == VID &&
+            usb_host_get_active_config_descriptor(dev, &cfg) == ESP_OK && cfg) {
+            find_streams(cfg, &s_rec, &s_play);
+            if (s_rec.found) {
+                usb_device_info_t info;
+                snprintf(s_speed, sizeof(s_speed), "?");
+                if (usb_host_device_info(dev, &info) == ESP_OK) {
+                    snprintf(s_speed, sizeof(s_speed), "%s", info.speed == USB_SPEED_HIGH ? "HS" : info.speed == USB_SPEED_FULL ? "FS" : "LS");
+                }
+                return dev;
+            }
+        }
+        usb_host_device_close(s_client, dev);
+    }
+    return NULL;
+}
+
+static usb_transfer_t *alloc_iso(uint16_t mps)
+{
+    usb_transfer_t *x = NULL;
+    if (usb_host_transfer_alloc((size_t)PKTS * mps, PKTS, &x) != ESP_OK) {
+        return NULL;
+    }
+    x->device_handle = s_dev;
+    x->callback = NULL;
+    x->num_bytes = PKTS * mps;
+    for (int i = 0; i < PKTS; i++) {
+        x->isoc_packet_desc[i].num_bytes = mps;
+    }
+    return x;
+}
+
+static void fail(const char *msg)
+{
+    ESP_LOGE(TAG, "%s", msg);
+    set_err(msg);
+    s_state = ST_ERROR;
+}
+
+/* The whole recording, in its own task. */
+static void run_task(void *arg)
+{
+    (void)arg;
+    memset(s_in, 0, sizeof(s_in));
+    memset(s_out, 0, sizeof(s_out));
+    s_dev = NULL;
+    s_client = NULL;
+    s_stop = s_gone = false;
+    s_in_flight = s_out_flight = 0;
+    s_min_in_flight = NXFER;
+    s_last_cb_us = 0;
+    s_cb_count = s_xfer_fail = s_submit_fail = s_max_cb_gap_us = s_out_bad = 0;
+    memset(s_mirror, 0, sizeof(s_mirror));
+    audcap_stats_reset(&s_stats);
+    s_store.frames = 0; /* a failed start must not show the previous recording */
+    s_nch = 0;
+    s_err[0] = 0;
+    bool claimed_rec = false, claimed_play = false;
+    bool leaked = false;
+
+    usb_host_client_config_t ccfg = {
+        .is_synchronous = false,
+        .max_num_event_msg = 5,
+        .async = {.client_event_callback = client_event, .callback_arg = NULL},
+    };
+    if (usb_host_client_register(&ccfg, &s_client) != ESP_OK) {
+        s_client = NULL;
+        fail("could not register a USB client");
+        goto out;
+    }
+    s_dev = open_pedal();
+    if (!s_dev) {
+        fail("no pedal with a USB audio recording stream found");
+        goto out;
+    }
+    s_nch = s_rec.nch > NCH_MAX ? NCH_MAX : s_rec.nch;
+    uint32_t fb = (uint32_t)s_rec.nch * s_rec.slot;
+    ESP_LOGI(TAG, "recording: if %u alt %u ep 0x%02x mps %u interval %u, %u ch, %u-byte slots, %u bits, %s", s_rec.iface, s_rec.alt, s_rec.ep,
+             s_rec.mps, s_rec.interval, s_rec.nch, s_rec.slot, s_rec.bits, s_speed);
+    if (s_rec.slot != 4 || s_rec.interval != 1 || s_rec.mps < fb || s_rec.mps > 1024) {
+        fail("the recording stream is not the one this test is written for (4-byte slots, interval 1)");
+        goto out;
+    }
+    if (s_play_on && !s_play.found) {
+        fail("play=1 asked for, but the pedal has no playback stream");
+        goto out;
+    }
+
+    /* memory for the frames */
+    heap_caps_free(s_store.data);
+    memset(&s_store, 0, sizeof(s_store));
+    s_store.frame_bytes = fb;
+    s_store.cap_frames = s_seconds * RATE;
+    s_store.data = heap_caps_malloc((size_t)s_store.cap_frames * fb, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_store.data) {
+        fail("not enough memory for the recording");
+        goto out;
+    }
+
+    s_edit_open = helix_usb_claimed();
+    uint32_t drops0, in0, tx0, parked0, queued0;
+    int32_t ln0, ls0;
+    helix_usb_stats(&drops0, &in0, &tx0, &ln0, &ls0, &parked0, &queued0);
+
+    if (usb_host_interface_claim(s_client, s_dev, s_rec.iface, s_rec.alt) != ESP_OK) {
+        fail("could not claim the recording interface");
+        goto out;
+    }
+    claimed_rec = true;
+    if (s_play_on) {
+        if (usb_host_interface_claim(s_client, s_dev, s_play.iface, s_play.alt) != ESP_OK) {
+            fail("could not claim the playback interface");
+            goto out;
+        }
+        claimed_play = true;
+    }
+    for (int i = 0; i < NXFER; i++) {
+        s_in[i] = alloc_iso(s_rec.mps);
+        if (!s_in[i]) {
+            fail("out of memory for transfers");
+            goto out;
+        }
+        s_in[i]->bEndpointAddress = s_rec.ep;
+        s_in[i]->callback = in_cb;
+        if (s_play_on) {
+            s_out[i] = alloc_iso(s_play.mps);
+            if (!s_out[i]) {
+                fail("out of memory for transfers");
+                goto out;
+            }
+            s_out[i]->bEndpointAddress = s_play.ep;
+            s_out[i]->callback = out_cb;
+            memset(s_out[i]->data_buffer, 0, (size_t)PKTS * s_play.mps); /* silence */
+        }
+    }
+    if (s_play_on && !set_interface(s_play.iface, s_play.alt)) {
+        fail("SET_INTERFACE for playback failed");
+        goto out;
+    }
+    if (!set_interface(s_rec.iface, s_rec.alt)) {
+        fail("SET_INTERFACE for recording failed");
+        goto out;
+    }
+    if (s_play_on) {
+        /* start the playback stream at the nominal 6 frames a microframe; after the first recording packets it follows the pedal */
+        for (int k = 0; k < NXFER; k++) {
+            int total = 0;
+            for (int i = 0; i < PKTS; i++) {
+                int n = 6 * (int)fb;
+                if (n > s_play.mps) {
+                    n = s_play.mps;
+                }
+                s_out[k]->isoc_packet_desc[i].num_bytes = n;
+                total += n;
+            }
+            s_out[k]->num_bytes = total;
+            out_submit(s_out[k]);
+        }
+    }
+
+    int64_t t0 = esp_timer_get_time();
+    for (int i = 0; i < NXFER; i++) {
+        s_in_flight++;
+        if (usb_host_transfer_submit(s_in[i]) != ESP_OK) {
+            s_in_flight--;
+            s_submit_fail++;
+        }
+    }
+    if (s_in_flight == 0) {
+        fail("the host controller refused the recording transfers");
+        goto out;
+    }
+
+    const char *why = NULL;
+    while (!s_stop) {
+        usb_host_client_handle_events(s_client, pdMS_TO_TICKS(20));
+        int64_t el = (esp_timer_get_time() - t0) / 1000;
+        if (s_stats.frames >= (uint64_t)s_seconds * RATE) {
+            break;
+        }
+        if (s_stats.good == 0 && el > NO_AUDIO_MS) {
+            why = "the pedal sent no audio (only empty packets); try play=1: its recording stream may need the playback stream to run";
+            break;
+        }
+        if (el > (int64_t)s_seconds * 1000 + 4000) {
+            why = "the recording took much longer than its length";
+            break;
+        }
+        if (s_in_flight == 0) {
+            why = "every recording transfer ended early";
+            break;
+        }
+    }
+    s_wall_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    if (s_gone) {
+        why = "the pedal was unplugged during the recording";
+    }
+    s_stop = true;
+    uint32_t drops1, in1, tx1, parked1, queued1;
+    int32_t ln1, ls1;
+    helix_usb_stats(&drops1, &in1, &tx1, &ln1, &ls1, &parked1, &queued1);
+    s_edit_in = in1 - in0;
+    s_edit_out = tx1 - tx0;
+
+    /* give the transfers back: halt and flush cancel what is in flight, and their callbacks then run */
+    usb_host_endpoint_halt(s_dev, s_rec.ep);
+    usb_host_endpoint_flush(s_dev, s_rec.ep);
+    if (s_play_on) {
+        usb_host_endpoint_halt(s_dev, s_play.ep);
+        usb_host_endpoint_flush(s_dev, s_play.ep);
+    }
+    for (int i = 0; i < 100 && (s_in_flight > 0 || s_out_flight > 0); i++) {
+        usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
+    }
+    if (s_in_flight > 0 || s_out_flight > 0) {
+        leaked = true; /* freeing a transfer the host stack still owns crashes it: leave everything as it is */
+        s_leaked = true;
+        fail("transfers did not come back after the recording: restart the box before the next test");
+        goto out;
+    }
+    if (!s_gone) {
+        set_interface(s_rec.iface, 0); /* back to the alternate setting without an endpoint: the pedal stops streaming */
+        if (s_play_on) {
+            set_interface(s_play.iface, 0);
+        }
+    }
+
+    if (s_store.frames > 0) {
+        s_align = audcap_detect_align(s_store.data, s_store.frames, s_rec.nch);
+        audcap_levels(s_store.data, s_store.frames, s_nch, s_align, s_lv);
+    }
+    if (why) {
+        set_err(why);
+        s_state = s_store.frames > 0 ? ST_DONE : ST_ERROR;
+    } else {
+        s_state = ST_DONE;
+    }
+    ESP_LOGI(TAG, "done: %lu frames, %lu gaps, wall %lu ms", (unsigned long)s_stats.frames, (unsigned long)s_stats.gap_events,
+             (unsigned long)s_wall_ms);
+
+out:
+    if (!leaked) {
+        for (int i = 0; i < NXFER; i++) {
+            if (s_in[i]) {
+                usb_host_transfer_free(s_in[i]);
+                s_in[i] = NULL;
+            }
+            if (s_out[i]) {
+                usb_host_transfer_free(s_out[i]);
+                s_out[i] = NULL;
+            }
+        }
+        if (s_dev) {
+            if (claimed_play) {
+                usb_host_interface_release(s_client, s_dev, s_play.iface);
+            }
+            if (claimed_rec) {
+                usb_host_interface_release(s_client, s_dev, s_rec.iface);
+            }
+            usb_host_device_close(s_client, s_dev);
+            s_dev = NULL;
+        }
+        if (s_client) {
+            usb_host_client_deregister(s_client);
+            s_client = NULL;
+        }
+    }
+    if (s_state == ST_RUNNING) {
+        s_state = ST_ERROR;
+    }
+    vTaskDelete(NULL);
+}
+
+/* -- HTTP ------------------------------------------------------------------------------------- */
+
+static bool authorized(httpd_req_t *req)
+{
+    char token[40], v[64];
+    tonerelay_relay_token(token, sizeof(token));
+    size_t n = httpd_req_get_hdr_value_len(req, "Authorization");
+    if (n == 0 || n >= sizeof(v) || httpd_req_get_hdr_value_str(req, "Authorization", v, sizeof(v)) != ESP_OK ||
+        strncasecmp(v, "Bearer ", 7) != 0) {
+        return false;
+    }
+    const char *t = v + 7;
+    size_t tl = strlen(t), kl = strlen(token);
+    unsigned char diff = tl != kl;
+    for (size_t i = 0; i < kl; i++) {
+        diff |= (unsigned char)((i < tl ? t[i] : 0) ^ token[i]);
+    }
+    return diff == 0;
+}
+
+static esp_err_t reply(httpd_req_t *req, const char *status, const char *body)
+{
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);
+}
+
+static int query_int(httpd_req_t *req, const char *key, int def)
+{
+    char q[64], v[16];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, key, v, sizeof(v)) == ESP_OK) {
+        return atoi(v);
+    }
+    return def;
+}
+
+static esp_err_t start_api(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reply(req, "401 Unauthorized", "{\"ok\":false,\"error\":\"unauthorized\"}");
+    }
+    if (s_leaked) {
+        return reply(req, "409 Conflict", "{\"ok\":false,\"error\":\"restart the box: a previous test left USB transfers behind\"}");
+    }
+    if (s_state == ST_RUNNING) {
+        return reply(req, "409 Conflict", "{\"ok\":false,\"error\":\"a recording is running\"}");
+    }
+    if (!helix_usb_present()) {
+        return reply(req, "409 Conflict", "{\"ok\":false,\"error\":\"no pedal on the box's USB port\"}");
+    }
+    int secs = query_int(req, "seconds", DEF_SECONDS);
+    if (secs < 1) {
+        secs = 1;
+    }
+    if (secs > MAX_SECONDS) {
+        secs = MAX_SECONDS;
+    }
+    s_seconds = (uint32_t)secs;
+    s_play_on = query_int(req, "play", 0) != 0;
+    s_state = ST_RUNNING;
+    if (xTaskCreate(run_task, "audcap", 8192, NULL, 13, NULL) != pdPASS) {
+        s_state = ST_ERROR;
+        set_err("could not start the task");
+        return reply(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"could not start the task\"}");
+    }
+    char out[96];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"seconds\":%d,\"play\":%s}", secs, s_play_on ? "true" : "false");
+    return reply(req, "200 OK", out);
+}
+
+/* dB with one decimal and no floating-point printf: -12.3 */
+static int fmt_db(char *out, size_t cap, double db)
+{
+    int t = (int)(db * 10.0 + (db < 0 ? -0.5 : 0.5));
+    return snprintf(out, cap, "%s%d.%d", t < 0 ? "-" : "", (t < 0 ? -t : t) / 10, (t < 0 ? -t : t) % 10);
+}
+
+static esp_err_t status_api(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reply(req, "401 Unauthorized", "{\"ok\":false,\"error\":\"unauthorized\"}");
+    }
+    static const char *names[] = {"idle", "running", "done", "error"};
+    state_t st = s_state;
+    char *b = malloc(4096);
+    if (!b) {
+        return reply(req, "500 Internal Server Error", "{\"ok\":false}");
+    }
+    int n = snprintf(b, 4096, "{\"ok\":true,\"state\":\"%s\",\"error\":\"%s\",\"leaked\":%s,\"pedal\":%s", names[st], s_err,
+                     s_leaked ? "true" : "false", helix_usb_present() ? "true" : "false");
+    n += snprintf(b + n, 4096 - n, ",\"stream\":{\"found\":%s,\"speed\":\"%s\",\"interface\":%u,\"alt\":%u,\"endpoint\":%u,\"mps\":%u,\"interval\":%u,"
+                  "\"channels\":%u,\"slot_bytes\":%u,\"bits\":%u,\"playback_found\":%s}",
+                  s_rec.found ? "true" : "false", s_speed, s_rec.iface, s_rec.alt, s_rec.ep, s_rec.mps, s_rec.interval, s_rec.nch, s_rec.slot,
+                  s_rec.bits, s_play.found ? "true" : "false");
+    if (st == ST_RUNNING) {
+        n += snprintf(b + n, 4096 - n, ",\"frames\":%lu}", (unsigned long)s_stats.frames);
+    } else if (st == ST_DONE || (st == ST_ERROR && s_store.frames > 0)) {
+        const audcap_stats_t *s = &s_stats;
+        uint32_t audio_ms = (uint32_t)(s->frames * 1000 / RATE);
+        n += snprintf(b + n, 4096 - n,
+                      ",\"seconds\":%lu,\"play\":%s,\"editing_session_open\":%s,\"editing_in_packets\":%lu,\"editing_out_packets\":%lu,"
+                      "\"wall_ms\":%lu,\"audio_ms\":%lu,\"missing_ms\":%ld,\"frames\":%lu,\"alignment\":\"%s\","
+                      "\"packets\":%lu,\"good\":%lu,\"empty\":%lu,\"not_received\":%lu,\"misaligned\":%lu,\"min_packet_bytes\":%lu,"
+                      "\"max_packet_bytes\":%lu,\"gap_events\":%lu,\"gap_microframes\":%lu,\"max_gap_microframes\":%lu,"
+                      "\"callbacks\":%lu,\"max_callback_gap_us\":%lu,\"min_transfers_in_flight\":%d,\"transfer_failures\":%lu,"
+                      "\"submit_failures\":%lu,\"playback_bad_packets\":%lu,\"free_psram\":%lu,\"gaps\":[",
+                      (unsigned long)s_seconds, s_play_on ? "true" : "false", s_edit_open ? "true" : "false", (unsigned long)s_edit_in,
+                      (unsigned long)s_edit_out, (unsigned long)s_wall_ms, (unsigned long)audio_ms, (long)s_wall_ms - (long)audio_ms,
+                      (unsigned long)s->frames, audcap_align_name(s_align), (unsigned long)s->packets, (unsigned long)s->good,
+                      (unsigned long)s->zero_len, (unsigned long)s->bad, (unsigned long)s->misaligned, (unsigned long)s->min_bytes,
+                      (unsigned long)s->max_bytes, (unsigned long)s->gap_events, (unsigned long)s->gap_uframes, (unsigned long)s->max_gap_run,
+                      (unsigned long)s_cb_count, (unsigned long)s_max_cb_gap_us, s_min_in_flight, (unsigned long)s_xfer_fail,
+                      (unsigned long)s_submit_fail, (unsigned long)s_out_bad,
+                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        uint32_t shown = s->gap_events < AUDCAP_MAX_GAPS ? s->gap_events : AUDCAP_MAX_GAPS;
+        for (uint32_t i = 0; i < shown; i++) {
+            n += snprintf(b + n, 4096 - n, "%s{\"at_ms\":%lu,\"microframes\":%lu}", i ? "," : "",
+                          (unsigned long)(s->gap_at_frame[i] * 1000ULL / RATE), (unsigned long)s->gap_len[i]);
+        }
+        n += snprintf(b + n, 4096 - n, "],\"levels\":[");
+        for (uint32_t c = 0; c < s_nch; c++) {
+            char pk[16], rm[16];
+            fmt_db(pk, sizeof(pk), s_lv[c].peak_db);
+            fmt_db(rm, sizeof(rm), s_lv[c].rms_db);
+            n += snprintf(b + n, 4096 - n, "%s{\"channel\":%lu,\"peak_db\":%s,\"rms_db\":%s,\"clipped\":%lu}", c ? "," : "",
+                          (unsigned long)(c + 1), pk, rm, (unsigned long)s_lv[c].clipped);
+        }
+        n += snprintf(b + n, 4096 - n, "]}");
+    } else {
+        n += snprintf(b + n, 4096 - n, "}");
+    }
+    esp_err_t e = reply(req, "200 OK", b);
+    free(b);
+    return e;
+}
+
+/* GET /api/audiotest/wav?pair=12|34|56|78: two of the eight channels as a 32-bit stereo WAV (the 24 bits left-justified). */
+static esp_err_t wav_api(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reply(req, "401 Unauthorized", "{\"ok\":false,\"error\":\"unauthorized\"}");
+    }
+    if (s_state == ST_RUNNING || !s_store.data || s_store.frames == 0) {
+        return reply(req, "409 Conflict", "{\"ok\":false,\"error\":\"no recording\"}");
+    }
+    int pair = query_int(req, "pair", 12);
+    uint32_t ch = pair == 12 ? 0 : pair == 34 ? 2 : pair == 56 ? 4 : pair == 78 ? 6 : 99;
+    if (ch + 1 >= s_nch) {
+        return reply(req, "400 Bad Request", "{\"ok\":false,\"error\":\"pair must be 12, 34, 56 or 78\"}");
+    }
+    enum { CHUNK = 2048 };
+    uint8_t *buf = malloc(CHUNK * 8);
+    if (!buf) {
+        return reply(req, "500 Internal Server Error", "{\"ok\":false}");
+    }
+    httpd_resp_set_type(req, "audio/wav");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    uint8_t hdr[44];
+    audcap_wav_header(hdr, 2, RATE, 32, s_store.frames * 8);
+    esp_err_t e = httpd_resp_send_chunk(req, (const char *)hdr, sizeof(hdr));
+    for (uint32_t i = 0; e == ESP_OK && i < s_store.frames; i += CHUNK) {
+        uint32_t m = s_store.frames - i < CHUNK ? s_store.frames - i : CHUNK;
+        audcap_pair_chunk(buf, s_store.data, i, m, s_rec.nch, ch, s_align);
+        e = httpd_resp_send_chunk(req, (const char *)buf, m * 8);
+    }
+    if (e == ESP_OK) {
+        e = httpd_resp_send_chunk(req, NULL, 0);
+    }
+    free(buf);
+    return e;
+}
+
+void tonerelay_audcap_register(void *handle)
+{
+    httpd_handle_t srv = handle;
+    const httpd_uri_t start = {.uri = "/api/audiotest/start", .method = HTTP_POST, .handler = start_api};
+    const httpd_uri_t status = {.uri = "/api/audiotest/status", .method = HTTP_GET, .handler = status_api};
+    const httpd_uri_t wav = {.uri = "/api/audiotest/wav", .method = HTTP_GET, .handler = wav_api};
+    httpd_register_uri_handler(srv, &start);
+    httpd_register_uri_handler(srv, &status);
+    httpd_register_uri_handler(srv, &wav);
+    ESP_LOGW(TAG, "AUDIO TEST build: /api/audiotest/* is available (nothing runs until a start request)");
+}
+
+#else /* !CONFIG_TONERELAY_AUDIO_TEST */
+
+void tonerelay_audcap_register(void *handle) { (void)handle; }
+
+#endif

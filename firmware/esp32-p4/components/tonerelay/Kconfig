@@ -16,4 +16,12 @@ menu "ToneRelay"
             The phone pairs ("Just Works") the first time it talks to the box and the pairing is kept. Turn this off only to test:
             anyone in range can then send MIDI to the box without pairing.
 
+    config TONERELAY_AUDIO_TEST
+        bool "USB audio capture TEST (bench firmware only)"
+        default n
+        help
+            Adds /api/audiotest/* (bearer token): records a few seconds of the pedal's USB audio into PSRAM and serves it as WAV, with a
+            count of every microframe that delivered no audio. For finding out whether the box can record the pedal; not a release
+            feature. Enable it with sdkconfig.audiotest.defaults. See docs/dev/audio-test.md.
+
 endmenu

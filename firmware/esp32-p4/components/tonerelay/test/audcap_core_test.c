@@ -1,0 +1,73 @@
+/* Host test of audcap_core.c:  cc -std=gnu11 -Wall -Wextra -I.. -o /tmp/audcap_core_test audcap_core_test.c ../audcap_core.c -lm && /tmp/audcap_core_test */
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "audcap_core.h"
+
+static void put_slot(uint8_t *p, int32_t v24, int left)
+{
+    uint32_t u = left ? ((uint32_t)v24 << 8) : (uint32_t)v24; /* right-justified: sign-extended to 32 bits */
+    p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8); p[2] = (uint8_t)(u >> 16); p[3] = (uint8_t)(u >> 24);
+}
+
+int main(void)
+{
+    /* stats: 6-frame packets with a 3-microframe hole and a single bad packet */
+    audcap_stats_t s;
+    audcap_stats_reset(&s);
+    for (int i = 0; i < 10; i++) audcap_stats_packet(&s, true, 192, 32);
+    for (int i = 0; i < 3; i++) audcap_stats_packet(&s, true, 0, 32);
+    for (int i = 0; i < 5; i++) audcap_stats_packet(&s, true, 224, 32);
+    audcap_stats_packet(&s, false, 0, 32);
+    audcap_stats_packet(&s, true, 190, 32);
+    assert(s.packets == 20 && s.good == 16 && s.zero_len == 3 && s.bad == 1);
+    assert(s.gap_events == 2 && s.gap_uframes == 4 && s.max_gap_run == 3 && s.misaligned == 1);
+    assert(s.gap_at_frame[0] == 60 && s.gap_len[0] == 3);
+    assert(s.gap_at_frame[1] == 60 + 35 && s.gap_len[1] == 1);
+    assert(s.min_bytes == 190 && s.max_bytes == 224 && s.frames == 60 + 35 + 5);
+
+    /* store */
+    uint8_t mem[32 * 10];
+    audcap_store_t st = {.data = mem, .cap_frames = 10, .frame_bytes = 32};
+    uint8_t src[32 * 12] = {0};
+    assert(audcap_store_append(&st, src, 32 * 6) == 6 && !st.full);
+    assert(audcap_store_append(&st, src, 32 * 6 + 5) == 4 && st.full && st.frames == 10);
+
+    /* alignment, samples, levels: a 1 kHz sine at -6 dBFS peak on channel 2, silence elsewhere, both layouts */
+    for (int left = 0; left <= 1; left++) {
+        enum { N = 4800, NCH = 8 };
+        uint8_t *buf = calloc(N, NCH * 4);
+        for (int i = 0; i < N; i++) {
+            double v = 0.5 * sin(2 * 3.14159265358979323846 * 1000.0 * i / 48000.0);
+            int32_t s24 = (int32_t)lrint(v * 8388607.0);
+            put_slot(buf + ((size_t)i * NCH + 2) * 4, s24, left);
+        }
+        audcap_align_t a = audcap_detect_align(buf, N, NCH);
+        assert(a == (left ? AUDCAP_ALIGN_LEFT : AUDCAP_ALIGN_RIGHT));
+        audcap_level_t lv[NCH];
+        audcap_levels(buf, N, NCH, a, lv);
+        assert(fabs(lv[2].peak_db - -6.02) < 0.05);
+        assert(fabs(lv[2].rms_db - -9.03) < 0.05);
+        assert(lv[0].peak_db == -200.0 && lv[2].clipped == 0);
+        uint8_t out[8 * 4];
+        audcap_pair_chunk(out, buf, 1, 4, NCH, 2, a); /* channels 2 and 3 */
+        int32_t l0 = (int32_t)((uint32_t)out[0] | out[1] << 8 | out[2] << 16 | (uint32_t)out[3] << 24);
+        assert(l0 == audcap_sample(buf, NCH, 1, 2, a) && l0 != 0);
+        assert(out[4] == 0 && out[5] == 0 && out[6] == 0 && out[7] == 0);
+        free(buf);
+    }
+    uint8_t quiet[32 * 4] = {0};
+    assert(audcap_detect_align(quiet, 4, 8) == AUDCAP_ALIGN_UNKNOWN);
+    uint8_t mixed[8] = {1, 2, 3, 0x55, 0, 0, 0, 0};
+    assert(audcap_detect_align(mixed, 1, 2) == AUDCAP_ALIGN_MIXED);
+
+    uint8_t h[44];
+    audcap_wav_header(h, 2, 48000, 32, 1000);
+    assert(!memcmp(h, "RIFF", 4) && !memcmp(h + 8, "WAVEfmt ", 8) && h[22] == 2 && h[34] == 32);
+    assert(h[28] == 0x00 && h[29] == 0xDC && h[30] == 0x05 && h[31] == 0x00); /* 48000 * 2 * 4 = 384000 = 0x0005DC00 */
+    printf("audcap_core ok\n");
+    return 0;
+}

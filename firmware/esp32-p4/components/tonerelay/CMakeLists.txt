@@ -51,6 +51,8 @@ idf_component_register(
         "blemidi.c"
         "midi_ble.c"
         "usb_midi.c"
+        "audcap.c"
+        "audcap_core.c"
         "tonerelay.c"
         "c6_ota.c"
         "catalog.c"
