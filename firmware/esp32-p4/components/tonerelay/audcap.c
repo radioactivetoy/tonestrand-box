@@ -1146,24 +1146,21 @@ static esp_err_t api_chunk(httpd_req_t *req)
     }
     int id = query_int(req, "id", -1), pair = query_int(req, "pair", 0), offset = query_int(req, "offset", -1);
     int frames = query_int(req, "frames", 2048);
-    uint32_t ch = pair == 12 ? 0 : pair == 34 ? 2 : pair == 56 ? 4 : pair == 78 ? 6 : 99;
+    /* pair 12/34/56/78: stereo (6 bytes a frame); channel 1..7: that one channel alone (3 bytes a frame) */
+    bool mono = pair >= 1 && pair <= 7;
+    uint32_t ch = mono ? (uint32_t)(pair - 1) : pair == 12 ? 0 : pair == 34 ? 2 : pair == 56 ? 4 : pair == 78 ? 6 : 99;
     if (!have_clip() || id != (int)s_id) {
         return err_reply(req, "404 Not Found", "no_such_recording", "no recording with that id");
     }
-    if (ch + 1 >= s_nch || offset < 0 || offset > (int)s_store.frames || frames < 1 || frames > 4096) {
-        return err_reply(req, "400 Bad Request", "bad_request", "pair 12/34/56/78, offset within the clip, frames 1 to 4096");
+    if (ch + 1 >= s_nch || offset < 0 || offset > (int)s_store.frames || frames < 1 || frames > (int)(MAX_SECONDS * RATE)) {
+        return err_reply(req, "400 Bad Request", "bad_request", "pair 12/34/56/78 or channel 1..7, offset within the clip, frames 1 to the whole clip");
     }
     uint32_t n = s_store.frames - (uint32_t)offset;
     if (n > (uint32_t)frames) {
         n = (uint32_t)frames;
     }
-    uint8_t *buf = malloc(n ? n * 6 : 1);
-    if (!buf) {
-        return err_reply(req, "500 Internal Server Error", "no_memory", "out of memory");
-    }
-    audcap_pair_chunk24(buf, s_store.data, (uint32_t)offset, n, s_rec.nch, ch, s_align);
     /* httpd keeps the pointer it is given for a header until the answer is sent, so each value needs a buffer of its own */
-    char h_id[16], h_off[16], h_frames[16], h_total[16];
+    char h_id[16], h_off[16], h_frames[16], h_total[16], h_bytes[16];
     httpd_resp_set_type(req, "application/octet-stream");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     snprintf(h_id, sizeof(h_id), "%lu", (unsigned long)s_id);
@@ -1174,9 +1171,32 @@ static esp_err_t api_chunk(httpd_req_t *req)
     httpd_resp_set_hdr(req, "X-Audio-Frames", h_frames);
     snprintf(h_total, sizeof(h_total), "%lu", (unsigned long)s_store.frames);
     httpd_resp_set_hdr(req, "X-Audio-Total", h_total);
+    snprintf(h_bytes, sizeof(h_bytes), "%lu", (unsigned long)(n * (mono ? 3 : 6)));
+    httpd_resp_set_hdr(req, "X-Audio-Bytes", h_bytes);
     httpd_resp_set_hdr(req, "X-Audio-Rate", "48000");
     httpd_resp_set_hdr(req, "X-Audio-Format", "s24le");
-    esp_err_t e = httpd_resp_send(req, (const char *)buf, (ssize_t)(n * 6));
+    /* sent in blocks of 2048 frames as one chunked answer: a long piece needs no memory for itself */
+    uint8_t *buf = malloc(2048 * 6);
+    if (!buf) {
+        return err_reply(req, "500 Internal Server Error", "no_memory", "out of memory");
+    }
+    esp_err_t e = ESP_OK;
+    for (uint32_t done = 0; done < n && e == ESP_OK;) {
+        uint32_t k = n - done > 2048 ? 2048 : n - done;
+        audcap_pair_chunk24(buf, s_store.data, (uint32_t)offset + done, k, s_rec.nch, ch, s_align);
+        size_t len = k * 6;
+        if (mono) {
+            for (uint32_t i = 0; i < k; i++) {
+                memcpy(buf + i * 3, buf + i * 6, 3);
+            }
+            len = k * 3;
+        }
+        e = httpd_resp_send_chunk(req, (const char *)buf, (ssize_t)len);
+        done += k;
+    }
+    if (e == ESP_OK) {
+        e = httpd_resp_send_chunk(req, NULL, 0);
+    }
     free(buf);
     return e;
 }

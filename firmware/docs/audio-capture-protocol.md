@@ -51,11 +51,11 @@ Answers at once, the recording runs on in the background (about `seconds` + 1 s)
 
 ### Fetch a piece: `GET /api/audio/chunk?id=7&pair=12&offset=0&frames=2048`
 
-`pair` is `12`, `34`, `56` or `78`. `offset` and `frames` count audio frames from the start of the clip; `frames` is at most 4096. The answer is the bytes only, `application/octet-stream`: **24-bit signed little-endian samples, interleaved left, right, 3 bytes each** (6 bytes a frame, full scale is plus/minus 8388607), with these headers:
+`pair` is `12`, `34`, `56` or `78` (stereo), or a channel number `1` to `7` for that channel alone (mono, 3 bytes a frame; the pedal's dry guitar 5 and 6 are identical, so `pair=5` halves the transfer). `offset` and `frames` count audio frames from the start of the clip; `frames` is at most the whole clip (480000), so a clip can come in **one request**: the Box sends it in 12 KB blocks as one chunked answer (no `Content-Length`; `X-Audio-Bytes` has the length). The answer is the bytes only, `application/octet-stream`: **24-bit signed little-endian samples, interleaved left, right, 3 bytes each** (6 bytes a frame, full scale is plus/minus 8388607), with these headers:
 
-`X-Audio-Id`, `X-Audio-Offset`, `X-Audio-Frames` (frames in this answer, fewer than asked at the end of the clip), `X-Audio-Total`, `X-Audio-Rate: 48000`, `X-Audio-Format: s24le`.
+`X-Audio-Id`, `X-Audio-Offset`, `X-Audio-Frames` (frames in this answer, fewer than asked at the end of the clip), `X-Audio-Total`, `X-Audio-Bytes`, `X-Audio-Rate: 48000`, `X-Audio-Format: s24le`.
 
-An `offset` equal to the total answers 200 with no body and `X-Audio-Frames: 0`. The pieces can be fetched in any order and again; a failed piece is repeated with the same offset. Advice: one request at a time, 2048 frames each (12 KB), a short pause between requests, a 5 s timeout, up to 3 repeats of a piece. Fetching while `recording` answers `busy`.
+An `offset` equal to the total answers 200 with no body and `X-Audio-Frames: 0`. The pieces can be fetched in any order and again; a failed piece is repeated with the same offset. Advice: one request at a time; the whole mono dry channel (`pair=5`, 10 s = 1.4 MB) in one request with a timeout of 30 s, or pieces of 24000 frames (1 s) with the connection kept open; no pauses needed; a failed piece is repeated with the same offset. Fetching while `recording` answers `busy`.
 
 ### Free it: `POST /api/audio/discard?id=7`
 
