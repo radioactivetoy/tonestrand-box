@@ -535,7 +535,7 @@ static esp_err_t json_reply(httpd_req_t *req, const char *status, const char *bo
 
 /* A firmware that can record the pedal's audio says so here (docs/audio-capture-protocol.md); a missing field means it cannot. */
 #if CONFIG_TONERELAY_AUDIO
-#define AUDIO_CAP ",\"audio\":{\"version\":1,\"max_seconds\":10,\"rate\":48000,\"signals\":[\"none\"]}"
+#define AUDIO_CAP ",\"audio\":{\"version\":1,\"max_seconds\":10,\"rate\":48000,\"signals\":[\"none\",\"sweep\"],\"signal_max_level_db\":-24}"
 #else
 #define AUDIO_CAP ""
 #endif
@@ -582,7 +582,7 @@ static esp_err_t relay_api(httpd_req_t *req)
     clean(se, sizeof(se), serial);
     char id[8];
     tonerelay_profile_id(id, sizeof(id));
-    char out[560];
+    char out[640];
     snprintf(out, sizeof(out),
              "{\"ok\":true,\"relay_only\":%s,\"client\":%s,\"proto\":%d,\"profile\":\"%s\",\"auth\":\"bearer\",\"id\":\"%s\",\"direct\":%s,"
              "\"pedal\":{\"present\":%s,\"pid\":\"0x%04x\",\"vid\":\"0x0e41\",\"product\":\"%s\",\"serial\":\"%s\"}" AUDIO_CAP "}",

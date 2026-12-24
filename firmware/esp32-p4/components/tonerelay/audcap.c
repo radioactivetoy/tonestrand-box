@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <strings.h>
 
@@ -39,6 +40,16 @@
 #define MAX_SECONDS 10
 #define NO_AUDIO_MS 1500       /* nothing but empty packets for this long: give up */
 #define NCH_MAX 8
+/* The test signal (docs/audio-capture-protocol.md): the same sweep as ToneStrand's own, played into USB channels 5/6 */
+#define SIG_MAX_DB (-24.0)       /* the box's own hard limit: never louder, whatever is asked */
+#define SIG_MIN_DB (-90.0)
+#define SIG_LEAD_S 1
+#define SIG_SWEEP_S 4
+#define SIG_FADE_S 0.25
+#define SIG_FROM_HZ 60.0
+#define SIG_TO_HZ 14000.0
+#define SIG_MIN_SECONDS 6        /* 1 s silence, 4 s sweep, 1 s silence */
+#define SIG_DEADMAN_US 6000000   /* no authorised request for this long: the signal is muted */
 
 typedef struct {
     bool found;
@@ -96,6 +107,14 @@ static usb_transfer_t *s_in[NXFER];
 static usb_transfer_t *s_out[NXFER];
 static volatile int s_in_flight, s_out_flight;
 static volatile bool s_stop, s_gone;
+static int32_t *s_sig;                   /* the sweep, mono, right-justified 24-bit in a 32-bit word; NULL = silence */
+static uint32_t s_sig_frames;
+static double s_sig_db;                  /* level actually used */
+static bool s_sig_on;                    /* this recording plays a signal */
+static volatile uint32_t s_play_pos;     /* playback frames sent so far */
+static volatile bool s_sig_muted;        /* the dead-man switch or a stop silenced it */
+static volatile bool s_user_stop;
+static volatile int64_t s_last_auth_us;  /* last authorised request: while a signal plays, the app must keep asking */
 static uint16_t s_mirror[PKTS];          /* bytes the last IN transfer delivered per microframe: what implicit feedback asks to send back */
 
 static void set_err(const char *msg)
@@ -276,6 +295,65 @@ static void out_cb(usb_transfer_t *x)
     }
 }
 
+/* Writes the playback samples of the packets in `x` (their sizes are set): silence, or the signal on channels 5 and 6. For OUT transfers
+ * the packets' data follow each other. */
+static void out_fill(usb_transfer_t *x)
+{
+    uint32_t pfb = (uint32_t)s_rec.nch * s_rec.slot;
+    uint8_t *p = x->data_buffer;
+    bool sig = s_sig && s_play.nch >= 6 && s_play.nch * s_play.slot == pfb && s_play.slot == 4;
+    if (sig && !s_sig_muted && esp_timer_get_time() - s_last_auth_us > SIG_DEADMAN_US) {
+        s_sig_muted = true; /* the app is gone: silence from now on */
+    }
+    for (int i = 0; i < x->num_isoc_packets; i++) {
+        uint32_t n = (uint32_t)x->isoc_packet_desc[i].num_bytes;
+        if (!sig) {
+            memset(p, 0, n);
+            p += n;
+            continue;
+        }
+        for (uint32_t f = 0; f < n / pfb; f++) {
+            uint32_t pos = s_play_pos++;
+            int32_t v = 0;
+            if (!s_sig_muted && pos >= (uint32_t)SIG_LEAD_S * RATE && pos - (uint32_t)SIG_LEAD_S * RATE < s_sig_frames) {
+                v = s_sig[pos - (uint32_t)SIG_LEAD_S * RATE];
+            }
+            int32_t w[NCH_MAX] = {0};
+            w[4] = v;
+            w[5] = v;
+            memcpy(p, w, 8 * 4 <= pfb ? 8 * 4 : pfb);
+            p += pfb;
+        }
+    }
+}
+
+/* The sweep, computed like ToneStrand's core/src/ears/signal.rs, with a ceiling of its own. */
+static bool sig_build(double db)
+{
+    if (db > SIG_MAX_DB) {
+        db = SIG_MAX_DB;
+    }
+    s_sig_db = db;
+    s_sig_frames = (uint32_t)SIG_SWEEP_S * RATE;
+    s_sig = heap_caps_malloc((size_t)s_sig_frames * 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_sig) {
+        return false;
+    }
+    double amp = pow(10.0, db / 20.0);
+    double k = log(SIG_TO_HZ / SIG_FROM_HZ);
+    uint32_t fade = (uint32_t)(SIG_FADE_S * RATE);
+    uint32_t n = s_sig_frames;
+    int32_t limit = (int32_t)(pow(10.0, SIG_MAX_DB / 20.0) * 8388607.0);
+    for (uint32_t i = 0; i < n; i++) {
+        double t = (double)i / RATE;
+        double ph = 2.0 * M_PI * SIG_FROM_HZ * SIG_SWEEP_S / k * (exp(t * k / SIG_SWEEP_S) - 1.0);
+        double ramp = i < fade ? 0.5 - 0.5 * cos(M_PI * i / fade) : i >= n - fade ? 0.5 - 0.5 * cos(M_PI * (n - 1 - i) / fade) : 1.0;
+        int32_t v = (int32_t)lrint(amp * ramp * sin(ph) * 8388607.0);
+        s_sig[i] = v > limit ? limit : v < -limit ? -limit : v;
+    }
+    return true;
+}
+
 /* The recording stream is the playback stream's clock (implicit feedback): each microframe sends back as many silent frames as the
  * pedal just delivered. */
 static void mirror_out(void)
@@ -297,6 +375,7 @@ static void mirror_out(void)
         }
         if (total > 0) {
             x->num_bytes = total;
+            out_fill(x);
             out_submit(x);
         }
         return;
@@ -420,6 +499,10 @@ static void run_task(void *arg)
     s_dev = NULL;
     s_client = NULL;
     s_stop = s_gone = false;
+    s_user_stop = false;
+    s_sig = NULL;
+    s_sig_muted = false;
+    s_play_pos = 0;
     s_in_flight = s_out_flight = 0;
     s_min_in_flight = NXFER;
     s_last_cb_us = 0;
@@ -478,6 +561,13 @@ static void run_task(void *arg)
     if (!s_store.data) {
         fail("no_memory", "not enough memory for the recording");
         goto out;
+    }
+
+    if (s_sig_on) {
+        if (!s_play.found || s_play.nch < 6 || s_play.slot != 4 || !sig_build(s_sig_db)) {
+            fail(s_play.found ? "no_memory" : "usb_failed", "cannot prepare the test signal");
+            goto out;
+        }
     }
 
     s_edit_open = helix_usb_claimed();
@@ -545,6 +635,7 @@ static void run_task(void *arg)
                 total += n;
             }
             s_out[k]->num_bytes = total;
+            out_fill(s_out[k]);
             out_submit(s_out[k]);
         }
     }
@@ -590,6 +681,10 @@ static void run_task(void *arg)
         }
     }
     s_wall_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    if (s_user_stop && !why) {
+        why_code = "stopped";
+        why = "stopped by the app";
+    }
     if (s_gone) {
         why_code = "device_gone";
         why = "the pedal was unplugged during the recording";
@@ -644,6 +739,8 @@ static void run_task(void *arg)
 
 out:
     if (!leaked) {
+        heap_caps_free(s_sig);
+        s_sig = NULL;
         for (int i = 0; i < NXFER; i++) {
             if (s_in[i]) {
                 usb_host_transfer_free(s_in[i]);
@@ -691,6 +788,9 @@ static bool authorized(httpd_req_t *req)
     unsigned char diff = tl != kl;
     for (size_t i = 0; i < kl; i++) {
         diff |= (unsigned char)((i < tl ? t[i] : 0) ^ token[i]);
+    }
+    if (diff == 0) {
+        s_last_auth_us = esp_timer_get_time();
     }
     return diff == 0;
 }
@@ -937,20 +1037,44 @@ static esp_err_t api_record(httpd_req_t *req)
     if (secs < 1 || secs > MAX_SECONDS) {
         return err_reply(req, "400 Bad Request", "bad_request", "seconds must be 1 to 10");
     }
-    char q[64], sig[16] = "none";
+    char q[96], sig[16] = "none", lv[16] = "";
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
         httpd_query_key_value(q, "signal", sig, sizeof(sig));
+        httpd_query_key_value(q, "level_db", lv, sizeof(lv));
     }
-    if (strcmp(sig, "none") != 0) {
-        return err_reply(req, "400 Bad Request", "bad_request", "this firmware plays no test signal (signals: none)");
+    bool sweep = strcmp(sig, "sweep") == 0;
+    if (!sweep && strcmp(sig, "none") != 0) {
+        return err_reply(req, "400 Bad Request", "bad_request", "signal must be none or sweep");
     }
+    double db = -34.0;
+    if (lv[0]) {
+        char *end;
+        db = strtod(lv, &end);
+        if (end == lv || !(db == db) || db < SIG_MIN_DB) {
+            return err_reply(req, "400 Bad Request", "bad_request", "level_db must be a number from -90 up (it is limited to -24)");
+        }
+    }
+    if (sweep && secs < SIG_MIN_SECONDS) {
+        return err_reply(req, "400 Bad Request", "bad_request", "a sweep needs seconds of at least 6");
+    }
+    if (s_state == ST_RUNNING) {
+        return err_reply(req, "409 Conflict", "busy", "a recording is running"); /* its signal settings stay as they are */
+    }
+    s_sig_on = sweep;
+    s_sig_db = db > SIG_MAX_DB ? SIG_MAX_DB : db;
     const char *code, *msg;
     const char *st = begin((uint32_t)secs, true, 0, true, 0, &code, &msg); /* the start-up order that works on the HX Stomp */
     if (st) {
         return err_reply(req, st, code, msg);
     }
-    char out[80];
-    snprintf(out, sizeof(out), "{\"ok\":true,\"id\":%lu,\"seconds\":%d}", (unsigned long)s_id, secs);
+    char out[120], lvs[16];
+    fmt_db(lvs, sizeof(lvs), s_sig_db);
+    if (sweep) {
+        snprintf(out, sizeof(out), "{\"ok\":true,\"id\":%lu,\"seconds\":%d,\"signal\":{\"kind\":\"sweep\",\"level_db\":%s}}",
+                 (unsigned long)s_id, secs, lvs);
+    } else {
+        snprintf(out, sizeof(out), "{\"ok\":true,\"id\":%lu,\"seconds\":%d}", (unsigned long)s_id, secs);
+    }
     return reply(req, "200 OK", out);
 }
 
@@ -990,6 +1114,16 @@ static esp_err_t api_status(httpd_req_t *req)
                           (unsigned long)(c + 1), pk, rm, (unsigned long)s_lv[c].clipped);
         }
         n += snprintf(b + n, 2048 - n, "]");
+    }
+    {
+        char lvs[16];
+        fmt_db(lvs, sizeof(lvs), s_sig_db);
+        if (s_sig_on) {
+            n += snprintf(b + n, 2048 - n, ",\"signal\":{\"kind\":\"sweep\",\"level_db\":%s,\"played\":%s,\"muted\":%s}", lvs,
+                          s_play_pos > (uint32_t)SIG_LEAD_S * RATE ? "true" : "false", s_sig_muted ? "true" : "false");
+        } else {
+            n += snprintf(b + n, 2048 - n, ",\"signal\":{\"kind\":\"none\",\"played\":false}");
+        }
     }
     n += wifi_json(b + n, 2048 - n);
     if (st == ST_ERROR || partial_error) {
@@ -1067,6 +1201,20 @@ static esp_err_t api_discard(httpd_req_t *req)
     return reply(req, "200 OK", "{\"ok\":true}");
 }
 
+/* Ends a running recording (and its signal) at once; what was recorded stays, marked "stopped". */
+static esp_err_t api_stop(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
+    }
+    if (s_state == ST_RUNNING) {
+        s_sig_muted = true;
+        s_user_stop = true;
+        s_stop = true;
+    }
+    return reply(req, "200 OK", "{\"ok\":true}");
+}
+
 void tonerelay_audcap_register(void *handle)
 {
     httpd_handle_t srv = handle;
@@ -1078,6 +1226,8 @@ void tonerelay_audcap_register(void *handle)
     httpd_register_uri_handler(srv, &astatus);
     httpd_register_uri_handler(srv, &chunk);
     httpd_register_uri_handler(srv, &discard);
+    const httpd_uri_t astop = {.uri = "/api/audio/stop", .method = HTTP_POST, .handler = api_stop};
+    httpd_register_uri_handler(srv, &astop);
     ESP_LOGW(TAG, "audio capture: /api/audio/* is available (nothing runs until a record request)");
 #if CONFIG_TONERELAY_AUDIO_TEST
     const httpd_uri_t start = {.uri = "/api/audiotest/start", .method = HTTP_POST, .handler = start_api};
