@@ -1028,17 +1028,18 @@ static esp_err_t api_chunk(httpd_req_t *req)
         return err_reply(req, "500 Internal Server Error", "no_memory", "out of memory");
     }
     audcap_pair_chunk24(buf, s_store.data, (uint32_t)offset, n, s_rec.nch, ch, s_align);
-    char v[16];
+    /* httpd keeps the pointer it is given for a header until the answer is sent, so each value needs a buffer of its own */
+    char h_id[16], h_off[16], h_frames[16], h_total[16];
     httpd_resp_set_type(req, "application/octet-stream");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    snprintf(v, sizeof(v), "%lu", (unsigned long)s_id);
-    httpd_resp_set_hdr(req, "X-Audio-Id", v);
-    snprintf(v, sizeof(v), "%d", offset);
-    httpd_resp_set_hdr(req, "X-Audio-Offset", v);
-    snprintf(v, sizeof(v), "%lu", (unsigned long)n);
-    httpd_resp_set_hdr(req, "X-Audio-Frames", v);
-    snprintf(v, sizeof(v), "%lu", (unsigned long)s_store.frames);
-    httpd_resp_set_hdr(req, "X-Audio-Total", v);
+    snprintf(h_id, sizeof(h_id), "%lu", (unsigned long)s_id);
+    httpd_resp_set_hdr(req, "X-Audio-Id", h_id);
+    snprintf(h_off, sizeof(h_off), "%d", offset);
+    httpd_resp_set_hdr(req, "X-Audio-Offset", h_off);
+    snprintf(h_frames, sizeof(h_frames), "%lu", (unsigned long)n);
+    httpd_resp_set_hdr(req, "X-Audio-Frames", h_frames);
+    snprintf(h_total, sizeof(h_total), "%lu", (unsigned long)s_store.frames);
+    httpd_resp_set_hdr(req, "X-Audio-Total", h_total);
     httpd_resp_set_hdr(req, "X-Audio-Rate", "48000");
     httpd_resp_set_hdr(req, "X-Audio-Format", "s24le");
     esp_err_t e = httpd_resp_send(req, (const char *)buf, (ssize_t)(n * 6));
