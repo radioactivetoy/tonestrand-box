@@ -54,6 +54,21 @@ static stream_t s_rec, s_play;
 static char s_speed[4];
 static uint32_t s_seconds;
 static bool s_play_on;
+static int s_clock_mode;                 /* 0 nothing, 1 read the clock's rate and validity, 2 also set 48000 (what Linux does before it starts a stream) */
+static bool s_rec_first;                 /* SET_INTERFACE for recording before playback (default: playback first) */
+static uint32_t s_settle_ms;             /* wait after the SET_INTERFACE requests, before the transfers go in */
+static uint8_t s_ac_iface, s_clock_id;   /* the audio control interface and its clock source entity */
+typedef struct {
+    bool tried;
+    int status;      /* usb_transfer_status_t, or -1 if it could not be sent */
+    uint32_t value;
+} ctl_res_t;
+static ctl_res_t s_get_rate, s_get_valid, s_set_rate;
+static struct {
+    uint8_t iface, alt;
+    int status;
+} s_si[6];
+static int s_si_n;
 
 static audcap_store_t s_store;
 static audcap_stats_t s_stats;
@@ -105,7 +120,12 @@ static void find_streams(const usb_config_desc_t *cfg, stream_t *rec, stream_t *
             iface = p[i + 2];
             alt = p[i + 3];
             as = p[i + 5] == 0x01 && p[i + 6] == 0x02; /* audio, streaming */
+            if (p[i + 5] == 0x01 && p[i + 6] == 0x01) {
+                s_ac_iface = p[i + 2]; /* audio control */
+            }
             nch = slot = bits = 0;
+        } else if (type == 0x24 && !as && len >= 8 && p[i + 2] == 0x0A) { /* CLOCK_SOURCE of the audio control interface */
+            s_clock_id = p[i + 3];
         } else if (type == 0x24 && as && len >= 11 && p[i + 2] == 0x01) { /* AS_GENERAL */
             nch = p[i + 10];
         } else if (type == 0x24 && as && len >= 6 && p[i + 2] == 0x02) { /* FORMAT_TYPE */
@@ -145,21 +165,26 @@ static void ctrl_cb(usb_transfer_t *x)
     *(volatile bool *)x->context = true;
 }
 
-/* SET_INTERFACE. The caller's task is the one that delivers callbacks, so this pumps events instead of blocking. */
-static bool set_interface(uint8_t iface, uint8_t alt)
+/* A control request on endpoint 0. The caller's task is the one that delivers callbacks, so this pumps events instead of blocking.
+ * Returns the usb_transfer_t status, or -1 if it could not be sent or did not come back. `data` is read (OUT) or filled (IN). */
+static int ctrl_req(uint8_t type, uint8_t req, uint16_t value, uint16_t index, uint8_t *data, uint16_t len)
 {
+    bool in = (type & 0x80) != 0;
     usb_transfer_t *x = NULL;
-    if (usb_host_transfer_alloc(sizeof(usb_setup_packet_t), 0, &x) != ESP_OK) {
-        return false;
+    if (usb_host_transfer_alloc(sizeof(usb_setup_packet_t) + 64, 0, &x) != ESP_OK) {
+        return -1;
     }
     volatile bool done = false;
     usb_setup_packet_t *s = (usb_setup_packet_t *)x->data_buffer;
-    s->bmRequestType = USB_BM_REQUEST_TYPE_DIR_OUT | USB_BM_REQUEST_TYPE_TYPE_STANDARD | USB_BM_REQUEST_TYPE_RECIP_INTERFACE;
-    s->bRequest = USB_B_REQUEST_SET_INTERFACE;
-    s->wValue = alt;
-    s->wIndex = iface;
-    s->wLength = 0;
-    x->num_bytes = sizeof(usb_setup_packet_t);
+    s->bmRequestType = type;
+    s->bRequest = req;
+    s->wValue = value;
+    s->wIndex = index;
+    s->wLength = len;
+    if (!in && len) {
+        memcpy(x->data_buffer + sizeof(usb_setup_packet_t), data, len);
+    }
+    x->num_bytes = (int)sizeof(usb_setup_packet_t) + (in ? 64 : len); /* an IN transfer is a whole number of endpoint 0 packets */
     x->device_handle = s_dev;
     x->bEndpointAddress = 0;
     x->callback = ctrl_cb;
@@ -167,16 +192,60 @@ static bool set_interface(uint8_t iface, uint8_t alt)
     x->timeout_ms = 1000;
     if (usb_host_transfer_submit_control(s_client, x) != ESP_OK) {
         usb_host_transfer_free(x);
-        return false;
+        return -1;
     }
     for (int i = 0; i < 150 && !done; i++) {
         usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
     }
-    bool ok = done && x->status == USB_TRANSFER_STATUS_COMPLETED;
-    if (done) {
-        usb_host_transfer_free(x); /* a transfer that never came back is left alone: freeing it would crash the host stack */
+    if (!done) {
+        return -1; /* a transfer that never came back is left alone: freeing it would crash the host stack */
     }
-    return ok;
+    int st = (int)x->status;
+    if (in && st == USB_TRANSFER_STATUS_COMPLETED && len) {
+        memcpy(data, x->data_buffer + sizeof(usb_setup_packet_t), len);
+    }
+    usb_host_transfer_free(x);
+    return st;
+}
+
+static bool set_interface(uint8_t iface, uint8_t alt)
+{
+    int st = ctrl_req(USB_BM_REQUEST_TYPE_DIR_OUT | USB_BM_REQUEST_TYPE_TYPE_STANDARD | USB_BM_REQUEST_TYPE_RECIP_INTERFACE,
+                      USB_B_REQUEST_SET_INTERFACE, alt, iface, NULL, 0);
+    if (s_si_n < 6) {
+        s_si[s_si_n].iface = iface;
+        s_si[s_si_n].alt = alt;
+        s_si[s_si_n].status = st;
+        s_si_n++;
+    }
+    return st == USB_TRANSFER_STATUS_COMPLETED;
+}
+
+/* UAC2 clock source requests, as Linux's snd-usb-audio sends them before it starts a stream: the current sampling frequency
+ * (GET_CUR), whether the clock is valid, and with mode 2 a SET_CUR of 48000. The pedal's descriptor says the clock has no controls, so
+ * it may stall these; what it answers is part of the report. */
+static void clock_requests(void)
+{
+    if (s_clock_mode == 0 || s_clock_id == 0) {
+        return;
+    }
+    uint16_t index = (uint16_t)((s_clock_id << 8) | s_ac_iface);
+    const uint8_t get = USB_BM_REQUEST_TYPE_DIR_IN | USB_BM_REQUEST_TYPE_TYPE_CLASS | USB_BM_REQUEST_TYPE_RECIP_INTERFACE;
+    const uint8_t set = USB_BM_REQUEST_TYPE_DIR_OUT | USB_BM_REQUEST_TYPE_TYPE_CLASS | USB_BM_REQUEST_TYPE_RECIP_INTERFACE;
+    uint8_t d[4] = {0};
+    s_get_rate.tried = true;
+    s_get_rate.status = ctrl_req(get, 0x01 /* CUR */, 0x0100 /* sampling frequency */, index, d, 4);
+    s_get_rate.value = (uint32_t)d[0] | ((uint32_t)d[1] << 8) | ((uint32_t)d[2] << 16) | ((uint32_t)d[3] << 24);
+    uint8_t v[1] = {0};
+    s_get_valid.tried = true;
+    s_get_valid.status = ctrl_req(get, 0x01, 0x0200 /* clock valid */, index, v, 1);
+    s_get_valid.value = v[0];
+    if (s_clock_mode >= 2) {
+        uint8_t r[4] = {RATE & 0xFF, (RATE >> 8) & 0xFF, (RATE >> 16) & 0xFF, 0};
+        s_set_rate.tried = true;
+        s_set_rate.status = ctrl_req(set, 0x01, 0x0100, index, r, 4);
+        s_set_rate.value = RATE;
+    }
 }
 
 static void out_submit(usb_transfer_t *x)
@@ -351,6 +420,11 @@ static void run_task(void *arg)
     s_last_cb_us = 0;
     s_cb_count = s_xfer_fail = s_submit_fail = s_max_cb_gap_us = s_out_bad = 0;
     s_ran = false;
+    s_si_n = 0;
+    s_ac_iface = s_clock_id = 0;
+    memset(&s_get_rate, 0, sizeof(s_get_rate));
+    memset(&s_get_valid, 0, sizeof(s_get_valid));
+    memset(&s_set_rate, 0, sizeof(s_set_rate));
     memset(s_pkt_status, 0, sizeof(s_pkt_status));
     memset(s_xfer_status, 0, sizeof(s_xfer_status));
     memset(s_mirror, 0, sizeof(s_mirror));
@@ -436,13 +510,21 @@ static void run_task(void *arg)
             memset(s_out[i]->data_buffer, 0, (size_t)PKTS * s_play.mps); /* silence */
         }
     }
-    if (s_play_on && !set_interface(s_play.iface, s_play.alt)) {
-        fail("SET_INTERFACE for playback failed");
-        goto out;
+    clock_requests();
+    for (int step = 0; step < 2; step++) {
+        bool rec_step = s_rec_first ? step == 0 : step == 1;
+        if (rec_step) {
+            if (!set_interface(s_rec.iface, s_rec.alt)) {
+                fail("SET_INTERFACE for recording failed");
+                goto out;
+            }
+        } else if (s_play_on && !set_interface(s_play.iface, s_play.alt)) {
+            fail("SET_INTERFACE for playback failed");
+            goto out;
+        }
     }
-    if (!set_interface(s_rec.iface, s_rec.alt)) {
-        fail("SET_INTERFACE for recording failed");
-        goto out;
+    if (s_settle_ms) {
+        vTaskDelay(pdMS_TO_TICKS(s_settle_ms));
     }
     if (s_play_on) {
         /* start the playback stream at the nominal 6 frames a microframe; after the first recording packets it follows the pedal */
@@ -642,14 +724,19 @@ static esp_err_t start_api(httpd_req_t *req)
     }
     s_seconds = (uint32_t)secs;
     s_play_on = query_int(req, "play", 0) != 0;
+    s_clock_mode = query_int(req, "clock", 0);
+    s_rec_first = query_int(req, "recfirst", 0) != 0;
+    int settle = query_int(req, "settle", 0);
+    s_settle_ms = settle < 0 ? 0 : settle > 2000 ? 2000 : (uint32_t)settle;
     s_state = ST_RUNNING;
     if (xTaskCreate(run_task, "audcap", 8192, NULL, 13, NULL) != pdPASS) {
         s_state = ST_ERROR;
         set_err("could not start the task");
         return reply(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"could not start the task\"}");
     }
-    char out[96];
-    snprintf(out, sizeof(out), "{\"ok\":true,\"seconds\":%d,\"play\":%s}", secs, s_play_on ? "true" : "false");
+    char out[160];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"seconds\":%d,\"play\":%s,\"clock\":%d,\"recfirst\":%s,\"settle\":%lu}", secs,
+             s_play_on ? "true" : "false", s_clock_mode, s_rec_first ? "true" : "false", (unsigned long)s_settle_ms);
     return reply(req, "200 OK", out);
 }
 
@@ -677,6 +764,19 @@ static esp_err_t status_api(httpd_req_t *req)
                   "\"channels\":%u,\"slot_bytes\":%u,\"bits\":%u,\"playback_found\":%s}",
                   s_rec.found ? "true" : "false", s_speed, s_rec.iface, s_rec.alt, s_rec.ep, s_rec.mps, s_rec.interval, s_rec.nch, s_rec.slot,
                   s_rec.bits, s_play.found ? "true" : "false");
+    n += snprintf(b + n, 4096 - n,
+                  ",\"setup\":{\"play\":%s,\"clock_mode\":%d,\"rec_first\":%s,\"settle_ms\":%lu,\"ac_interface\":%u,\"clock_id\":%u,"
+                  "\"get_rate\":{\"tried\":%s,\"status\":%d,\"hz\":%lu},\"get_valid\":{\"tried\":%s,\"status\":%d,\"value\":%lu},"
+                  "\"set_rate\":{\"tried\":%s,\"status\":%d},\"set_interface\":[",
+                  s_play_on ? "true" : "false", s_clock_mode, s_rec_first ? "true" : "false", (unsigned long)s_settle_ms, s_ac_iface,
+                  s_clock_id, s_get_rate.tried ? "true" : "false", s_get_rate.status, (unsigned long)s_get_rate.value,
+                  s_get_valid.tried ? "true" : "false", s_get_valid.status, (unsigned long)s_get_valid.value,
+                  s_set_rate.tried ? "true" : "false", s_set_rate.status);
+    for (int i = 0; i < s_si_n; i++) {
+        n += snprintf(b + n, 4096 - n, "%s{\"interface\":%u,\"alt\":%u,\"status\":%d}", i ? "," : "", s_si[i].iface, s_si[i].alt,
+                      s_si[i].status);
+    }
+    n += snprintf(b + n, 4096 - n, "]}");
     if (st == ST_RUNNING) {
         n += snprintf(b + n, 4096 - n, ",\"frames\":%lu}", (unsigned long)s_stats.frames);
     } else if ((st == ST_DONE || st == ST_ERROR) && s_ran) {

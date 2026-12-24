@@ -31,7 +31,8 @@ The test needs the Box's token. Either type `token` on the Box's serial console,
    `python audiotest.py HOST --token TOKEN --label idle --out results`
 2. **Editing running:** connect ToneStrand through the Box, start the recording, and keep editing on the pedal for the whole 5 seconds (move knobs, switch blocks, change snapshots). **Do not save presets.**
    `python audiotest.py HOST --token TOKEN --label editing --out results`
-3. If the report says the pedal sent no audio, repeat with `--play`: some devices only stream once the playback stream runs too. The Box then sends silence on the pedal's playback stream.
+3. **Start-up variants** (`/api/audiotest/start?seconds=5&play=0|1&clock=0|1|2&recfirst=0|1&settle=<ms>`): `clock=1` first reads the pedal's clock (sampling frequency and validity, what Linux's driver does before it starts a stream) and `clock=2` also sets 48000; `recfirst=1` selects the recording alternate setting before the playback one; `settle` waits that many milliseconds after the SET_INTERFACE requests. What the pedal answered to each request is in the report under `setup`. Linux's driver also treats the HX Stomp specially: it does not support the clock's range request, so Linux takes 48 kHz as fixed.
+4. If the report says the pedal sent no audio, repeat with `--play`: some devices only stream once the playback stream runs too. The Box then sends silence on the pedal's playback stream.
 
 Send back the two `.json` files, and the `.wav` files if the sound is of interest (also the first sentence of any `NOTE:` line the script prints).
 
