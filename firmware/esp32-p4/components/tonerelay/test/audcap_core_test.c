@@ -57,6 +57,14 @@ int main(void)
         int32_t l0 = (int32_t)((uint32_t)out[0] | out[1] << 8 | out[2] << 16 | (uint32_t)out[3] << 24);
         assert(l0 == audcap_sample(buf, NCH, 1, 2, a) && l0 != 0);
         assert(out[4] == 0 && out[5] == 0 && out[6] == 0 && out[7] == 0);
+        uint8_t o24[4 * 6];
+        audcap_pair_chunk24(o24, buf, 1, 4, NCH, 2, a);
+        for (int i = 0; i < 4; i++) {
+            int32_t want = audcap_sample(buf, NCH, 1 + i, 2, a) >> 8;
+            int32_t got = (int32_t)((uint32_t)(o24[i * 6] | o24[i * 6 + 1] << 8 | o24[i * 6 + 2] << 16) << 8) >> 8;
+            assert(got == want);
+            assert(o24[i * 6 + 3] == 0 && o24[i * 6 + 4] == 0 && o24[i * 6 + 5] == 0);
+        }
         free(buf);
     }
     uint8_t quiet[32 * 4] = {0};

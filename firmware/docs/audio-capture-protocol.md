@@ -11,15 +11,15 @@ How a client (ToneStrand) asks the Box to record a short clip of the pedal's USB
 
 ## Is it there?
 
-`GET /api/relay` (the existing endpoint) carries `"audio":{"version":1,"max_seconds":10,"rate":48000}` when the firmware can record. **A missing `audio` field means it cannot.** Every other call below answers 404 on such a firmware.
+`GET /api/relay` (the existing endpoint) carries `"audio":{"version":1,"max_seconds":10,"rate":48000,"signals":["none"]}` when the firmware can record. **A missing `audio` field means it cannot.** Every other call below answers 404 on such a firmware.
 
 ## Calls
 
 All calls need the same `Authorization: Bearer <token>` as `/raw` and `/api/relay`. Plain HTTP, like the rest of the Box.
 
-### Start: `POST /api/audio/record?seconds=5`
+### Start: `POST /api/audio/record?seconds=5&signal=none`
 
-`seconds` is 1 to 10 (default 5). Answers at once, the recording runs on in the background (about `seconds` + 1 s):
+`seconds` is 1 to 10 (default 5). `signal` says what the Box plays into the pedal's USB 5/6 while it records: `none` (silence, the default) is the only value in version 1, and the capability's `signals` list says which values a firmware accepts; any other value answers `bad_request`. This is where the test signal goes later (a sine or sweep with a `level_db` limited by the Box, played into 5/6 with the pedal's Input block on USB 5/6): the client, which owns the editing connection, asks the person for approval, keeps the level limits and switches and restores the Input block, exactly as over USB; the Box only plays what it is told, up to a hard limit of its own. Answers at once, the recording runs on in the background (about `seconds` + 1 s):
 
 ```json
 {"ok":true,"id":7,"seconds":5}
@@ -72,4 +72,4 @@ Failures that happen during the recording appear as `state: "error"` in the stat
 
 ## Not in version 1
 
-A test signal played into the pedal (USB 5/6), a live stream, anything but 48 kHz. The bench endpoints `/api/audiotest/*` exist only in test builds and are not part of this protocol.
+A test signal played into the pedal (USB 5/6; the `signal` parameter is reserved for it), a live stream, anything but 48 kHz. The bench endpoints `/api/audiotest/*` exist only in test builds and are not part of this protocol.

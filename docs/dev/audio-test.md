@@ -57,3 +57,7 @@ Send back the two `.json` files, and the `.wav` files if the sound is of interes
 ## Code
 
 `components/tonerelay/audcap.c` (USB and HTTP, built only with `CONFIG_TONERELAY_AUDIO_TEST`), `audcap_core.c` (counting, storing, levels, WAV; runs on a PC: `components/tonerelay/test/audcap_core_test.c`), `scripts/audiotest.py`, `.github/workflows/audio-test.yml`.
+
+## The feature built from it
+
+The app's interface (`/api/audio/*`, chunked fetch, same token as editing) is described in [firmware/docs/audio-capture-protocol.md](../../firmware/docs/audio-capture-protocol.md). It is built from the same `audcap.c` with `CONFIG_TONERELAY_AUDIO` (`sdkconfig.audio.defaults`), which the test build includes; it is not in the normal firmware yet. The Box also logs why its Wi-Fi drops now (reason code), shown with the uptime in the test report.

@@ -81,6 +81,9 @@ void audcap_wav_header(uint8_t hdr[44], uint32_t channels, uint32_t rate, uint32
  * into `out` (8 bytes a frame). */
 void audcap_pair_chunk(uint8_t *out, const uint8_t *data, uint32_t first, uint32_t n, uint32_t nch, uint32_t ch, audcap_align_t a);
 
+/* The same two channels as packed 24-bit signed little-endian samples, interleaved left, right (6 bytes a frame). */
+void audcap_pair_chunk24(uint8_t *out, const uint8_t *data, uint32_t first, uint32_t n, uint32_t nch, uint32_t ch, audcap_align_t a);
+
 #ifdef __cplusplus
 }
 #endif

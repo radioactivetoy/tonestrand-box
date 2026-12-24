@@ -189,3 +189,16 @@ void audcap_pair_chunk(uint8_t *out, const uint8_t *data, uint32_t first, uint32
         put32(out + (size_t)i * 8 + 4, (uint32_t)audcap_sample(data, nch, first + i, ch + 1, a));
     }
 }
+
+void audcap_pair_chunk24(uint8_t *out, const uint8_t *data, uint32_t first, uint32_t n, uint32_t nch, uint32_t ch, audcap_align_t a)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        for (uint32_t k = 0; k < 2; k++) {
+            uint32_t v = (uint32_t)audcap_sample(data, nch, first + i, ch + k, a); /* the 24 bits are the top three bytes */
+            uint8_t *o = out + (size_t)i * 6 + k * 3;
+            o[0] = (uint8_t)(v >> 8);
+            o[1] = (uint8_t)(v >> 16);
+            o[2] = (uint8_t)(v >> 24);
+        }
+    }
+}

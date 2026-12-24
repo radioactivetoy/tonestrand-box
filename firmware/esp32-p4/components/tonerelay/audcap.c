@@ -2,7 +2,7 @@
 
 #include "sdkconfig.h"
 
-#if CONFIG_TONERELAY_AUDIO_TEST
+#if CONFIG_TONERELAY_AUDIO
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,10 +51,12 @@ typedef enum { ST_IDLE = 0, ST_RUNNING, ST_DONE, ST_ERROR } state_t;
 static volatile state_t s_state;
 static volatile bool s_leaked;   /* a run could not get its transfers back: nothing else is safe until the box restarts */
 static char s_err[160];
+static const char *s_code = "";   /* machine-readable reason of the last failure (docs: audio-capture-protocol.md) */
 static stream_t s_rec, s_play;
 static char s_speed[4];
 static uint32_t s_seconds;
 static bool s_play_on;
+static uint32_t s_id;                    /* names the current recording (docs/audio-capture-protocol.md) */
 static int s_clock_mode;                 /* 0 nothing, 1 read the clock's rate and validity, 2 also set 48000 (what Linux does before it starts a stream) */
 static bool s_rec_first;                 /* SET_INTERFACE for recording before playback (default: playback first) */
 static uint32_t s_settle_ms;             /* wait after the SET_INTERFACE requests, before the transfers go in */
@@ -401,9 +403,10 @@ static usb_transfer_t *alloc_iso(uint16_t mps)
     return x;
 }
 
-static void fail(const char *msg)
+static void fail(const char *code, const char *msg)
 {
-    ESP_LOGE(TAG, "%s", msg);
+    ESP_LOGE(TAG, "%s: %s", code, msg);
+    s_code = code;
     set_err(msg);
     s_state = ST_ERROR;
 }
@@ -434,6 +437,7 @@ static void run_task(void *arg)
     s_store.frames = 0; /* a failed start must not show the previous recording */
     s_nch = 0;
     s_err[0] = 0;
+    s_code = "";
     bool claimed_rec = false, claimed_play = false;
     bool leaked = false;
 
@@ -444,12 +448,12 @@ static void run_task(void *arg)
     };
     if (usb_host_client_register(&ccfg, &s_client) != ESP_OK) {
         s_client = NULL;
-        fail("could not register a USB client");
+        fail("usb_failed", "could not register a USB client");
         goto out;
     }
     s_dev = open_pedal();
     if (!s_dev) {
-        fail("no pedal with a USB audio recording stream found");
+        fail("no_pedal", "no pedal with a USB audio recording stream found");
         goto out;
     }
     s_nch = s_rec.nch > NCH_MAX ? NCH_MAX : s_rec.nch;
@@ -457,11 +461,11 @@ static void run_task(void *arg)
     ESP_LOGI(TAG, "recording: if %u alt %u ep 0x%02x mps %u interval %u, %u ch, %u-byte slots, %u bits, %s", s_rec.iface, s_rec.alt, s_rec.ep,
              s_rec.mps, s_rec.interval, s_rec.nch, s_rec.slot, s_rec.bits, s_speed);
     if (s_rec.slot != 4 || s_rec.interval != 1 || s_rec.mps < fb || s_rec.mps > 1024) {
-        fail("the recording stream is not the one this test is written for (4-byte slots, interval 1)");
+        fail("usb_failed", "the recording stream is not the one this test is written for (4-byte slots, interval 1)");
         goto out;
     }
     if (s_play_on && !s_play.found) {
-        fail("play=1 asked for, but the pedal has no playback stream");
+        fail("usb_failed", "play=1 asked for, but the pedal has no playback stream");
         goto out;
     }
 
@@ -472,7 +476,7 @@ static void run_task(void *arg)
     s_store.cap_frames = s_seconds * RATE;
     s_store.data = heap_caps_malloc((size_t)s_store.cap_frames * fb, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_store.data) {
-        fail("not enough memory for the recording");
+        fail("no_memory", "not enough memory for the recording");
         goto out;
     }
 
@@ -482,13 +486,13 @@ static void run_task(void *arg)
     helix_usb_stats(&drops0, &in0, &tx0, &ln0, &ls0, &parked0, &queued0);
 
     if (usb_host_interface_claim(s_client, s_dev, s_rec.iface, s_rec.alt) != ESP_OK) {
-        fail("could not claim the recording interface");
+        fail("usb_failed", "could not claim the recording interface");
         goto out;
     }
     claimed_rec = true;
     if (s_play_on) {
         if (usb_host_interface_claim(s_client, s_dev, s_play.iface, s_play.alt) != ESP_OK) {
-            fail("could not claim the playback interface");
+            fail("usb_failed", "could not claim the playback interface");
             goto out;
         }
         claimed_play = true;
@@ -496,7 +500,7 @@ static void run_task(void *arg)
     for (int i = 0; i < NXFER; i++) {
         s_in[i] = alloc_iso(s_rec.mps);
         if (!s_in[i]) {
-            fail("out of memory for transfers");
+            fail("no_memory", "out of memory for transfers");
             goto out;
         }
         s_in[i]->bEndpointAddress = s_rec.ep;
@@ -504,7 +508,7 @@ static void run_task(void *arg)
         if (s_play_on) {
             s_out[i] = alloc_iso(s_play.mps);
             if (!s_out[i]) {
-                fail("out of memory for transfers");
+                fail("no_memory", "out of memory for transfers");
                 goto out;
             }
             s_out[i]->bEndpointAddress = s_play.ep;
@@ -517,11 +521,11 @@ static void run_task(void *arg)
         bool rec_step = s_rec_first ? step == 0 : step == 1;
         if (rec_step) {
             if (!set_interface(s_rec.iface, s_rec.alt)) {
-                fail("SET_INTERFACE for recording failed");
+                fail("usb_failed", "SET_INTERFACE for recording failed");
                 goto out;
             }
         } else if (s_play_on && !set_interface(s_play.iface, s_play.alt)) {
-            fail("SET_INTERFACE for playback failed");
+            fail("usb_failed", "SET_INTERFACE for playback failed");
             goto out;
         }
     }
@@ -554,12 +558,12 @@ static void run_task(void *arg)
         }
     }
     if (s_in_flight == 0) {
-        fail("the host controller refused the recording transfers");
+        fail("usb_failed", "the host controller refused the recording transfers");
         goto out;
     }
     s_ran = true;
 
-    const char *why = NULL;
+    const char *why = NULL, *why_code = "";
     while (!s_stop) {
         usb_host_client_handle_events(s_client, pdMS_TO_TICKS(20));
         int64_t el = (esp_timer_get_time() - t0) / 1000;
@@ -567,6 +571,7 @@ static void run_task(void *arg)
             break;
         }
         if (s_stats.good == 0 && el > NO_AUDIO_MS) {
+            why_code = s_stats.bad > s_stats.zero_len ? "usb_failed" : "pedal_no_audio";
             why = s_stats.bad > s_stats.zero_len
                       ? "no audio packets reached the box: the host controller skipped or failed them (see packet_status and transfer_status)"
                       : s_play_on ? "the pedal sent no audio (only empty packets), even with the playback stream running"
@@ -574,16 +579,19 @@ static void run_task(void *arg)
             break;
         }
         if (el > (int64_t)s_seconds * 1000 + 4000) {
+            why_code = "usb_failed";
             why = "the recording took much longer than its length";
             break;
         }
         if (s_in_flight == 0) {
+            why_code = "usb_failed";
             why = "every recording transfer ended early";
             break;
         }
     }
     s_wall_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
     if (s_gone) {
+        why_code = "device_gone";
         why = "the pedal was unplugged during the recording";
     }
     s_stop = true;
@@ -606,7 +614,7 @@ static void run_task(void *arg)
     if (s_in_flight > 0 || s_out_flight > 0) {
         leaked = true; /* freeing a transfer the host stack still owns crashes it: leave everything as it is */
         s_leaked = true;
-        fail("transfers did not come back after the recording: restart the box before the next test");
+        fail("restart_needed", "transfers did not come back after the recording: restart the box before the next test");
         goto out;
     }
     if (!s_gone) {
@@ -621,6 +629,7 @@ static void run_task(void *arg)
         audcap_levels(s_store.data, s_store.frames, s_nch, s_align, s_lv);
     }
     if (why) {
+        s_code = why_code;
         set_err(why);
         s_state = s_store.frames > 0 ? ST_DONE : ST_ERROR;
     } else {
@@ -703,44 +712,71 @@ static int query_int(httpd_req_t *req, const char *key, int def)
     return def;
 }
 
+/* Starts a recording. Returns NULL, or the HTTP status of the refusal with its error code and message. */
+static const char *begin(uint32_t secs, bool play, int clock, bool recfirst, uint32_t settle, const char **code, const char **msg)
+{
+    if (s_leaked) {
+        *code = "restart_needed";
+        *msg = "an earlier recording left USB transfers behind: restart the Box";
+        return "409 Conflict";
+    }
+    if (s_state == ST_RUNNING) {
+        *code = "busy";
+        *msg = "a recording is running";
+        return "409 Conflict";
+    }
+    if (!helix_usb_present()) {
+        *code = "no_pedal";
+        *msg = "no pedal on the Box's USB port";
+        return "409 Conflict";
+    }
+    s_seconds = secs;
+    s_play_on = play;
+    s_clock_mode = clock;
+    s_rec_first = recfirst;
+    s_settle_ms = settle;
+    s_id++;
+    s_state = ST_RUNNING;
+    if (xTaskCreate(run_task, "audcap", 8192, NULL, 13, NULL) != pdPASS) {
+        s_state = ST_ERROR;
+        s_code = "no_memory";
+        set_err("could not start the recording task");
+        *code = "no_memory";
+        *msg = "could not start the recording task";
+        return "500 Internal Server Error";
+    }
+    return NULL;
+}
+
+static esp_err_t err_reply(httpd_req_t *req, const char *status, const char *code, const char *msg)
+{
+    char out[200];
+    snprintf(out, sizeof(out), "{\"ok\":false,\"error\":\"%s\",\"message\":\"%s\"}", code, msg);
+    return reply(req, status, out);
+}
+
+#if CONFIG_TONERELAY_AUDIO_TEST
 static esp_err_t start_api(httpd_req_t *req)
 {
     if (!authorized(req)) {
         return reply(req, "401 Unauthorized", "{\"ok\":false,\"error\":\"unauthorized\"}");
     }
-    if (s_leaked) {
-        return reply(req, "409 Conflict", "{\"ok\":false,\"error\":\"restart the box: a previous test left USB transfers behind\"}");
-    }
-    if (s_state == ST_RUNNING) {
-        return reply(req, "409 Conflict", "{\"ok\":false,\"error\":\"a recording is running\"}");
-    }
-    if (!helix_usb_present()) {
-        return reply(req, "409 Conflict", "{\"ok\":false,\"error\":\"no pedal on the box's USB port\"}");
-    }
     int secs = query_int(req, "seconds", DEF_SECONDS);
-    if (secs < 1) {
-        secs = 1;
-    }
-    if (secs > MAX_SECONDS) {
-        secs = MAX_SECONDS;
-    }
-    s_seconds = (uint32_t)secs;
-    s_play_on = query_int(req, "play", 0) != 0;
-    s_clock_mode = query_int(req, "clock", 0);
-    s_rec_first = query_int(req, "recfirst", 0) != 0;
+    secs = secs < 1 ? 1 : secs > MAX_SECONDS ? MAX_SECONDS : secs;
     int settle = query_int(req, "settle", 0);
-    s_settle_ms = settle < 0 ? 0 : settle > 2000 ? 2000 : (uint32_t)settle;
-    s_state = ST_RUNNING;
-    if (xTaskCreate(run_task, "audcap", 8192, NULL, 13, NULL) != pdPASS) {
-        s_state = ST_ERROR;
-        set_err("could not start the task");
-        return reply(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"could not start the task\"}");
+    settle = settle < 0 ? 0 : settle > 2000 ? 2000 : settle;
+    const char *code, *msg;
+    const char *st = begin((uint32_t)secs, query_int(req, "play", 0) != 0, query_int(req, "clock", 0), query_int(req, "recfirst", 0) != 0,
+                           (uint32_t)settle, &code, &msg);
+    if (st) {
+        return err_reply(req, st, code, msg);
     }
     char out[160];
     snprintf(out, sizeof(out), "{\"ok\":true,\"seconds\":%d,\"play\":%s,\"clock\":%d,\"recfirst\":%s,\"settle\":%lu}", secs,
              s_play_on ? "true" : "false", s_clock_mode, s_rec_first ? "true" : "false", (unsigned long)s_settle_ms);
     return reply(req, "200 OK", out);
 }
+#endif
 
 /* dB with one decimal and no floating-point printf: -12.3 */
 static int fmt_db(char *out, size_t cap, double db)
@@ -749,6 +785,7 @@ static int fmt_db(char *out, size_t cap, double db)
     return snprintf(out, cap, "%s%d.%d", t < 0 ? "-" : "", (t < 0 ? -t : t) / 10, (t < 0 ? -t : t) % 10);
 }
 
+#if CONFIG_TONERELAY_AUDIO_TEST
 static esp_err_t status_api(httpd_req_t *req)
 {
     if (!authorized(req)) {
@@ -871,9 +908,165 @@ static esp_err_t wav_api(httpd_req_t *req)
     return e;
 }
 
+#endif /* CONFIG_TONERELAY_AUDIO_TEST */
+
+/* -- the app's interface: docs/audio-capture-protocol.md ------------------------------------- */
+
+static bool have_clip(void)
+{
+    return s_store.data && s_store.frames > 0 && s_state != ST_RUNNING;
+}
+
+static esp_err_t api_record(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
+    }
+    int secs = query_int(req, "seconds", DEF_SECONDS);
+    if (secs < 1 || secs > MAX_SECONDS) {
+        return err_reply(req, "400 Bad Request", "bad_request", "seconds must be 1 to 10");
+    }
+    char q[64], sig[16] = "none";
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        httpd_query_key_value(q, "signal", sig, sizeof(sig));
+    }
+    if (strcmp(sig, "none") != 0) {
+        return err_reply(req, "400 Bad Request", "bad_request", "this firmware plays no test signal (signals: none)");
+    }
+    const char *code, *msg;
+    const char *st = begin((uint32_t)secs, true, 0, true, 0, &code, &msg); /* the start-up order that works on the HX Stomp */
+    if (st) {
+        return err_reply(req, st, code, msg);
+    }
+    char out[80];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"id\":%lu,\"seconds\":%d}", (unsigned long)s_id, secs);
+    return reply(req, "200 OK", out);
+}
+
+static esp_err_t api_status(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
+    }
+    state_t st = s_state;
+    bool partial_error = st == ST_DONE && s_code[0];
+    const char *state = st == ST_RUNNING ? "recording" : st == ST_ERROR || partial_error ? "error" : st == ST_DONE ? "ready" : "idle";
+    if (st == ST_DONE && !s_store.data) {
+        state = "idle";
+    }
+    char *b = malloc(2048);
+    if (!b) {
+        return err_reply(req, "500 Internal Server Error", "no_memory", "out of memory");
+    }
+    uint32_t frames = (st == ST_RUNNING) ? (uint32_t)s_stats.frames : s_store.data ? s_store.frames : 0;
+    int n = snprintf(b, 2048,
+                     "{\"ok\":true,\"version\":1,\"state\":\"%s\",\"id\":%lu,\"seconds\":%lu,\"rate\":%d,\"format\":\"s24le\","
+                     "\"frames\":%lu,\"pairs\":[\"12\",\"34\",\"56\",\"78\"]",
+                     state, (unsigned long)s_id, (unsigned long)s_seconds, RATE, (unsigned long)frames);
+    if ((st == ST_DONE || st == ST_ERROR) && s_ran && s_store.data && s_store.frames > 0) {
+        const audcap_stats_t *a = &s_stats;
+        uint32_t audio_ms = (uint32_t)(a->frames * 1000 / RATE);
+        n += snprintf(b + n, 2048 - n,
+                      ",\"quality\":{\"audio_ms\":%lu,\"wall_ms\":%lu,\"missing_ms\":%ld,\"dropouts\":%lu,\"longest_dropout_us\":%lu,"
+                      "\"editing_session_open\":%s},\"levels\":[",
+                      (unsigned long)audio_ms, (unsigned long)s_wall_ms, (long)s_wall_ms - (long)audio_ms, (unsigned long)a->gap_events,
+                      (unsigned long)a->max_gap_run * 125UL, s_edit_open ? "true" : "false");
+        for (uint32_t c = 0; c < s_nch; c++) {
+            char pk[16], rm[16];
+            fmt_db(pk, sizeof(pk), s_lv[c].peak_db);
+            fmt_db(rm, sizeof(rm), s_lv[c].rms_db);
+            n += snprintf(b + n, 2048 - n, "%s{\"channel\":%lu,\"peak_db\":%s,\"rms_db\":%s,\"clipped\":%lu}", c ? "," : "",
+                          (unsigned long)(c + 1), pk, rm, (unsigned long)s_lv[c].clipped);
+        }
+        n += snprintf(b + n, 2048 - n, "]");
+    }
+    if (st == ST_ERROR || partial_error) {
+        n += snprintf(b + n, 2048 - n, ",\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}", s_code[0] ? s_code : "usb_failed", s_err);
+    } else {
+        n += snprintf(b + n, 2048 - n, ",\"error\":null}");
+    }
+    esp_err_t e = reply(req, "200 OK", b);
+    free(b);
+    return e;
+}
+
+static esp_err_t api_chunk(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
+    }
+    if (s_state == ST_RUNNING) {
+        return err_reply(req, "409 Conflict", "busy", "a recording is running");
+    }
+    int id = query_int(req, "id", -1), pair = query_int(req, "pair", 0), offset = query_int(req, "offset", -1);
+    int frames = query_int(req, "frames", 2048);
+    uint32_t ch = pair == 12 ? 0 : pair == 34 ? 2 : pair == 56 ? 4 : pair == 78 ? 6 : 99;
+    if (!have_clip() || id != (int)s_id) {
+        return err_reply(req, "404 Not Found", "no_such_recording", "no recording with that id");
+    }
+    if (ch + 1 >= s_nch || offset < 0 || offset > (int)s_store.frames || frames < 1 || frames > 4096) {
+        return err_reply(req, "400 Bad Request", "bad_request", "pair 12/34/56/78, offset within the clip, frames 1 to 4096");
+    }
+    uint32_t n = s_store.frames - (uint32_t)offset;
+    if (n > (uint32_t)frames) {
+        n = (uint32_t)frames;
+    }
+    uint8_t *buf = malloc(n ? n * 6 : 1);
+    if (!buf) {
+        return err_reply(req, "500 Internal Server Error", "no_memory", "out of memory");
+    }
+    audcap_pair_chunk24(buf, s_store.data, (uint32_t)offset, n, s_rec.nch, ch, s_align);
+    char v[16];
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    snprintf(v, sizeof(v), "%lu", (unsigned long)s_id);
+    httpd_resp_set_hdr(req, "X-Audio-Id", v);
+    snprintf(v, sizeof(v), "%d", offset);
+    httpd_resp_set_hdr(req, "X-Audio-Offset", v);
+    snprintf(v, sizeof(v), "%lu", (unsigned long)n);
+    httpd_resp_set_hdr(req, "X-Audio-Frames", v);
+    snprintf(v, sizeof(v), "%lu", (unsigned long)s_store.frames);
+    httpd_resp_set_hdr(req, "X-Audio-Total", v);
+    httpd_resp_set_hdr(req, "X-Audio-Rate", "48000");
+    httpd_resp_set_hdr(req, "X-Audio-Format", "s24le");
+    esp_err_t e = httpd_resp_send(req, (const char *)buf, (ssize_t)(n * 6));
+    free(buf);
+    return e;
+}
+
+static esp_err_t api_discard(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
+    }
+    if (s_state == ST_RUNNING) {
+        return err_reply(req, "409 Conflict", "busy", "a recording is running");
+    }
+    if (query_int(req, "id", -1) != (int)s_id || !s_store.data) {
+        return err_reply(req, "404 Not Found", "no_such_recording", "no recording with that id");
+    }
+    heap_caps_free(s_store.data);
+    memset(&s_store, 0, sizeof(s_store));
+    s_ran = false;
+    s_state = ST_IDLE;
+    s_code = "";
+    s_err[0] = 0;
+    return reply(req, "200 OK", "{\"ok\":true}");
+}
+
 void tonerelay_audcap_register(void *handle)
 {
     httpd_handle_t srv = handle;
+    const httpd_uri_t record = {.uri = "/api/audio/record", .method = HTTP_POST, .handler = api_record};
+    const httpd_uri_t astatus = {.uri = "/api/audio/status", .method = HTTP_GET, .handler = api_status};
+    const httpd_uri_t chunk = {.uri = "/api/audio/chunk", .method = HTTP_GET, .handler = api_chunk};
+    const httpd_uri_t discard = {.uri = "/api/audio/discard", .method = HTTP_POST, .handler = api_discard};
+    httpd_register_uri_handler(srv, &record);
+    httpd_register_uri_handler(srv, &astatus);
+    httpd_register_uri_handler(srv, &chunk);
+    httpd_register_uri_handler(srv, &discard);
+    ESP_LOGW(TAG, "audio capture: /api/audio/* is available (nothing runs until a record request)");
+#if CONFIG_TONERELAY_AUDIO_TEST
     const httpd_uri_t start = {.uri = "/api/audiotest/start", .method = HTTP_POST, .handler = start_api};
     const httpd_uri_t status = {.uri = "/api/audiotest/status", .method = HTTP_GET, .handler = status_api};
     const httpd_uri_t wav = {.uri = "/api/audiotest/wav", .method = HTTP_GET, .handler = wav_api};
@@ -881,9 +1074,10 @@ void tonerelay_audcap_register(void *handle)
     httpd_register_uri_handler(srv, &status);
     httpd_register_uri_handler(srv, &wav);
     ESP_LOGW(TAG, "AUDIO TEST build: /api/audiotest/* is available (nothing runs until a start request)");
+#endif
 }
 
-#else /* !CONFIG_TONERELAY_AUDIO_TEST */
+#else /* !CONFIG_TONERELAY_AUDIO */
 
 void tonerelay_audcap_register(void *handle) { (void)handle; }
 

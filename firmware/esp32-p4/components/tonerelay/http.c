@@ -450,8 +450,8 @@ void tonerelay_http_start(void)
     cfg.stack_size = 24576;
     cfg.task_priority = 16;
     cfg.max_uri_handlers = 16;
-#if CONFIG_TONERELAY_AUDIO_TEST
-    cfg.max_uri_handlers = 20; /* the audio test adds three */
+#if CONFIG_TONERELAY_AUDIO
+    cfg.max_uri_handlers = 24; /* audio capture adds four, the audio test three more */
 #endif
     /* Default is 7 sockets with 3 reserved: only 4 HTTP clients. LRU purge
      * then drops the WebSocket when the SPA fetches JS/CSS/fonts. */
