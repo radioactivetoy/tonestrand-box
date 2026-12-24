@@ -73,35 +73,42 @@ uint32_t audcap_store_append(audcap_store_t *st, const uint8_t *src, uint32_t by
     return n;
 }
 
-audcap_align_t audcap_detect_align(const uint8_t *data, uint32_t frames, uint32_t nch)
+audcap_align_t audcap_detect_align(const uint8_t *data, uint32_t frames, uint32_t nch, uint32_t *low_nonzero, uint32_t *top_bad)
 {
-    bool low_zero = true;   /* byte 0 of every slot is 0 */
-    bool top_sign = true;   /* byte 3 of every slot is the sign of byte 2 */
-    bool any = false;       /* some slot is not all zero */
     size_t slots = (size_t)frames * nch;
+    size_t low = 0, top = 0;
+    bool any = false; /* some slot is not all zero */
     for (size_t k = 0; k < slots; k++) {
         const uint8_t *p = data + k * 4;
         if (p[0] | p[1] | p[2] | p[3]) {
             any = true;
         }
         if (p[0] != 0) {
-            low_zero = false;
+            low++;
         }
         uint8_t sign = (p[2] & 0x80) ? 0xFF : 0x00;
         if (p[3] != sign) {
-            top_sign = false;
+            top++;
         }
-        if (!low_zero && !top_sign) {
-            return AUDCAP_ALIGN_MIXED;
-        }
+    }
+    if (low_nonzero) {
+        *low_nonzero = (uint32_t)low;
+    }
+    if (top_bad) {
+        *top_bad = (uint32_t)top;
     }
     if (!any) {
         return AUDCAP_ALIGN_UNKNOWN;
     }
-    if (low_zero && top_sign) {
+    size_t tol = slots / 100;
+    bool left = low <= tol, right = top <= tol;
+    if (left && right) {
         return AUDCAP_ALIGN_UNKNOWN; /* both fit: only very quiet data */
     }
-    return low_zero ? AUDCAP_ALIGN_LEFT : AUDCAP_ALIGN_RIGHT;
+    if (left) {
+        return AUDCAP_ALIGN_LEFT;
+    }
+    return right ? AUDCAP_ALIGN_RIGHT : AUDCAP_ALIGN_MIXED;
 }
 
 const char *audcap_align_name(audcap_align_t a)

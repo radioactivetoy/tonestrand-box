@@ -45,7 +45,7 @@ int main(void)
             int32_t s24 = (int32_t)lrint(v * 8388607.0);
             put_slot(buf + ((size_t)i * NCH + 2) * 4, s24, left);
         }
-        audcap_align_t a = audcap_detect_align(buf, N, NCH);
+        audcap_align_t a = audcap_detect_align(buf, N, NCH, NULL, NULL);
         assert(a == (left ? AUDCAP_ALIGN_LEFT : AUDCAP_ALIGN_RIGHT));
         audcap_level_t lv[NCH];
         audcap_levels(buf, N, NCH, a, lv);
@@ -60,9 +60,22 @@ int main(void)
         free(buf);
     }
     uint8_t quiet[32 * 4] = {0};
-    assert(audcap_detect_align(quiet, 4, 8) == AUDCAP_ALIGN_UNKNOWN);
+    assert(audcap_detect_align(quiet, 4, 8, NULL, NULL) == AUDCAP_ALIGN_UNKNOWN);
     uint8_t mixed[8] = {1, 2, 3, 0x55, 0, 0, 0, 0};
-    assert(audcap_detect_align(mixed, 1, 2) == AUDCAP_ALIGN_MIXED);
+    assert(audcap_detect_align(mixed, 1, 2, NULL, NULL) == AUDCAP_ALIGN_MIXED);
+    {   /* a few odd samples in a right-justified recording do not turn it into "mixed" */
+        enum { N2 = 4800, NCH2 = 2 };
+        uint8_t *b2 = calloc(N2, NCH2 * 4);
+        for (int i = 0; i < N2; i++) {
+            put_slot(b2 + (size_t)i * NCH2 * 4, (int32_t)(100000.0 * sin(i * 0.05)), 0);
+        }
+        b2[3] = 0x55; /* one slot with a wrong top byte */
+        b2[40 * 8 + 3] = 0x12;
+        uint32_t low = 0, top = 0;
+        assert(audcap_detect_align(b2, N2, NCH2, &low, &top) == AUDCAP_ALIGN_RIGHT);
+        assert(top == 2 && low > 0);
+        free(b2);
+    }
 
     uint8_t h[44];
     audcap_wav_header(h, 2, 48000, 32, 1000);

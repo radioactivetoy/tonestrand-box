@@ -58,7 +58,9 @@ typedef enum {
     AUDCAP_ALIGN_MIXED        /* neither: the data is not what was expected */
 } audcap_align_t;
 
-audcap_align_t audcap_detect_align(const uint8_t *data, uint32_t frames, uint32_t nch);
+/* Decides from the whole recording; a stray sample that breaks the pattern (up to 1% of the slots) does not change the answer. The
+ * counts of slots that break each pattern (low byte not 0, top byte not the sign) are returned when the pointers are not NULL. */
+audcap_align_t audcap_detect_align(const uint8_t *data, uint32_t frames, uint32_t nch, uint32_t *low_nonzero, uint32_t *top_bad);
 const char *audcap_align_name(audcap_align_t a);
 
 /* Sample of channel `ch` in frame `i`, as a signed 32-bit number with the 24 bits at the top (full scale = 2^31). */

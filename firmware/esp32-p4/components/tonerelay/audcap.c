@@ -13,6 +13,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -73,6 +74,7 @@ static int s_si_n;
 static audcap_store_t s_store;
 static audcap_stats_t s_stats;
 static audcap_align_t s_align;
+static uint32_t s_align_low, s_align_top;
 static audcap_level_t s_lv[NCH_MAX];
 static uint32_t s_nch;
 
@@ -615,7 +617,7 @@ static void run_task(void *arg)
     }
 
     if (s_store.frames > 0) {
-        s_align = audcap_detect_align(s_store.data, s_store.frames, s_rec.nch);
+        s_align = audcap_detect_align(s_store.data, s_store.frames, s_rec.nch, &s_align_low, &s_align_top);
         audcap_levels(s_store.data, s_store.frames, s_nch, s_align, s_lv);
     }
     if (why) {
@@ -758,8 +760,14 @@ static esp_err_t status_api(httpd_req_t *req)
     if (!b) {
         return reply(req, "500 Internal Server Error", "{\"ok\":false}");
     }
-    int n = snprintf(b, 4096, "{\"ok\":true,\"state\":\"%s\",\"error\":\"%s\",\"leaked\":%s,\"pedal\":%s", names[st], s_err,
-                     s_leaked ? "true" : "false", helix_usb_present() ? "true" : "false");
+    int n = snprintf(b, 4096,
+                     "{\"ok\":true,\"state\":\"%s\",\"error\":\"%s\",\"leaked\":%s,\"pedal\":%s,\"uptime_s\":%lu,\"reset_reason\":%d,"
+                     "\"free_internal\":%lu,\"min_free_internal\":%lu,\"free_psram_now\":%lu",
+                     names[st], s_err, s_leaked ? "true" : "false", helix_usb_present() ? "true" : "false",
+                     (unsigned long)(esp_timer_get_time() / 1000000), (int)esp_reset_reason(),
+                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     n += snprintf(b + n, 4096 - n, ",\"stream\":{\"found\":%s,\"speed\":\"%s\",\"interface\":%u,\"alt\":%u,\"endpoint\":%u,\"mps\":%u,\"interval\":%u,"
                   "\"channels\":%u,\"slot_bytes\":%u,\"bits\":%u,\"playback_found\":%s}",
                   s_rec.found ? "true" : "false", s_speed, s_rec.iface, s_rec.alt, s_rec.ep, s_rec.mps, s_rec.interval, s_rec.nch, s_rec.slot,
@@ -784,7 +792,7 @@ static esp_err_t status_api(httpd_req_t *req)
         uint32_t audio_ms = (uint32_t)(s->frames * 1000 / RATE);
         n += snprintf(b + n, 4096 - n,
                       ",\"seconds\":%lu,\"play\":%s,\"editing_session_open\":%s,\"editing_in_packets\":%lu,\"editing_out_packets\":%lu,"
-                      "\"wall_ms\":%lu,\"audio_ms\":%lu,\"missing_ms\":%ld,\"frames\":%lu,\"alignment\":\"%s\","
+                      "\"wall_ms\":%lu,\"audio_ms\":%lu,\"missing_ms\":%ld,\"frames\":%lu,\"alignment\":\"%s\",\"align_low_nonzero\":%lu,\"align_top_bad\":%lu,"
                       "\"packets\":%lu,\"good\":%lu,\"empty\":%lu,\"not_received\":%lu,\"misaligned\":%lu,\"min_packet_bytes\":%lu,"
                       "\"max_packet_bytes\":%lu,\"gap_events\":%lu,\"gap_microframes\":%lu,\"max_gap_microframes\":%lu,"
                       "\"callbacks\":%lu,\"max_callback_gap_us\":%lu,\"min_transfers_in_flight\":%d,\"transfer_failures\":%lu,"
@@ -793,7 +801,7 @@ static esp_err_t status_api(httpd_req_t *req)
                       "\"status_order\":\"completed,error,timed_out,canceled,stall,overflow,skipped,no_device\",\"gaps\":[",
                       (unsigned long)s_seconds, s_play_on ? "true" : "false", s_edit_open ? "true" : "false", (unsigned long)s_edit_in,
                       (unsigned long)s_edit_out, (unsigned long)s_wall_ms, (unsigned long)audio_ms, (long)s_wall_ms - (long)audio_ms,
-                      (unsigned long)s->frames, audcap_align_name(s_align), (unsigned long)s->packets, (unsigned long)s->good,
+                      (unsigned long)s->frames, audcap_align_name(s_align), (unsigned long)s_align_low, (unsigned long)s_align_top, (unsigned long)s->packets, (unsigned long)s->good,
                       (unsigned long)s->zero_len, (unsigned long)s->bad, (unsigned long)s->misaligned, (unsigned long)s->min_bytes,
                       (unsigned long)s->max_bytes, (unsigned long)s->gap_events, (unsigned long)s->gap_uframes, (unsigned long)s->max_gap_run,
                       (unsigned long)s_cb_count, (unsigned long)s_max_cb_gap_us, s_min_in_flight, (unsigned long)s_xfer_fail,
