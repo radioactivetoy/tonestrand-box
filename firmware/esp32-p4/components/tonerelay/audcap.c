@@ -65,6 +65,9 @@ static uint32_t s_wall_ms;
 static uint32_t s_cb_count, s_xfer_fail, s_submit_fail, s_max_cb_gap_us, s_out_bad;
 static int64_t s_last_cb_us;
 static int s_min_in_flight;
+static bool s_ran;                       /* the recording transfers were started: the counters below mean something */
+static uint32_t s_pkt_status[8];         /* per microframe, by usb_transfer_status_t */
+static uint32_t s_xfer_status[8];        /* per whole transfer that did not complete, by usb_transfer_status_t */
 static bool s_edit_open;                 /* an editing session (interface 0) was open when the recording started */
 static uint32_t s_edit_in, s_edit_out;   /* editing packets that went by during the recording */
 
@@ -244,6 +247,9 @@ static void in_cb(usb_transfer_t *x)
     }
     if (x->status != USB_TRANSFER_STATUS_COMPLETED) {
         s_xfer_fail++;
+        if ((unsigned)x->status < 8) {
+            s_xfer_status[x->status]++;
+        }
         if (x->status == USB_TRANSFER_STATUS_NO_DEVICE) {
             s_gone = true;
             s_stop = true;
@@ -254,6 +260,9 @@ static void in_cb(usb_transfer_t *x)
     for (int i = 0; i < x->num_isoc_packets; i++) {
         const usb_isoc_packet_desc_t *d = &x->isoc_packet_desc[i];
         bool ok = d->status == USB_TRANSFER_STATUS_COMPLETED;
+        if ((unsigned)d->status < 8) {
+            s_pkt_status[d->status]++;
+        }
         uint32_t n = ok ? (uint32_t)d->actual_num_bytes : 0;
         audcap_stats_packet(&s_stats, ok, n, fb);
         if (n) {
@@ -341,6 +350,9 @@ static void run_task(void *arg)
     s_min_in_flight = NXFER;
     s_last_cb_us = 0;
     s_cb_count = s_xfer_fail = s_submit_fail = s_max_cb_gap_us = s_out_bad = 0;
+    s_ran = false;
+    memset(s_pkt_status, 0, sizeof(s_pkt_status));
+    memset(s_xfer_status, 0, sizeof(s_xfer_status));
     memset(s_mirror, 0, sizeof(s_mirror));
     audcap_stats_reset(&s_stats);
     s_store.frames = 0; /* a failed start must not show the previous recording */
@@ -461,6 +473,7 @@ static void run_task(void *arg)
         fail("the host controller refused the recording transfers");
         goto out;
     }
+    s_ran = true;
 
     const char *why = NULL;
     while (!s_stop) {
@@ -470,7 +483,10 @@ static void run_task(void *arg)
             break;
         }
         if (s_stats.good == 0 && el > NO_AUDIO_MS) {
-            why = "the pedal sent no audio (only empty packets); try play=1: its recording stream may need the playback stream to run";
+            why = s_stats.bad > s_stats.zero_len
+                      ? "no audio packets reached the box: the host controller skipped or failed them (see packet_status and transfer_status)"
+                      : s_play_on ? "the pedal sent no audio (only empty packets), even with the playback stream running"
+                                  : "the pedal sent no audio (only empty packets); try play=1: its recording stream may need the playback stream to run";
             break;
         }
         if (el > (int64_t)s_seconds * 1000 + 4000) {
@@ -526,6 +542,10 @@ static void run_task(void *arg)
     } else {
         s_state = ST_DONE;
     }
+    ESP_LOGI(TAG, "packets %lu good %lu empty %lu bad %lu; packet status [ok %lu err %lu timeout %lu cancel %lu stall %lu overflow %lu skipped %lu nodev %lu]",
+             (unsigned long)s_stats.packets, (unsigned long)s_stats.good, (unsigned long)s_stats.zero_len, (unsigned long)s_stats.bad,
+             (unsigned long)s_pkt_status[0], (unsigned long)s_pkt_status[1], (unsigned long)s_pkt_status[2], (unsigned long)s_pkt_status[3],
+             (unsigned long)s_pkt_status[4], (unsigned long)s_pkt_status[5], (unsigned long)s_pkt_status[6], (unsigned long)s_pkt_status[7]);
     ESP_LOGI(TAG, "done: %lu frames, %lu gaps, wall %lu ms", (unsigned long)s_stats.frames, (unsigned long)s_stats.gap_events,
              (unsigned long)s_wall_ms);
 
@@ -659,7 +679,7 @@ static esp_err_t status_api(httpd_req_t *req)
                   s_rec.bits, s_play.found ? "true" : "false");
     if (st == ST_RUNNING) {
         n += snprintf(b + n, 4096 - n, ",\"frames\":%lu}", (unsigned long)s_stats.frames);
-    } else if (st == ST_DONE || (st == ST_ERROR && s_store.frames > 0)) {
+    } else if ((st == ST_DONE || st == ST_ERROR) && s_ran) {
         const audcap_stats_t *s = &s_stats;
         uint32_t audio_ms = (uint32_t)(s->frames * 1000 / RATE);
         n += snprintf(b + n, 4096 - n,
@@ -668,7 +688,9 @@ static esp_err_t status_api(httpd_req_t *req)
                       "\"packets\":%lu,\"good\":%lu,\"empty\":%lu,\"not_received\":%lu,\"misaligned\":%lu,\"min_packet_bytes\":%lu,"
                       "\"max_packet_bytes\":%lu,\"gap_events\":%lu,\"gap_microframes\":%lu,\"max_gap_microframes\":%lu,"
                       "\"callbacks\":%lu,\"max_callback_gap_us\":%lu,\"min_transfers_in_flight\":%d,\"transfer_failures\":%lu,"
-                      "\"submit_failures\":%lu,\"playback_bad_packets\":%lu,\"free_psram\":%lu,\"gaps\":[",
+                      "\"submit_failures\":%lu,\"playback_bad_packets\":%lu,\"free_psram\":%lu,"
+                      "\"packet_status\":[%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu],\"transfer_status\":[%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu],"
+                      "\"status_order\":\"completed,error,timed_out,canceled,stall,overflow,skipped,no_device\",\"gaps\":[",
                       (unsigned long)s_seconds, s_play_on ? "true" : "false", s_edit_open ? "true" : "false", (unsigned long)s_edit_in,
                       (unsigned long)s_edit_out, (unsigned long)s_wall_ms, (unsigned long)audio_ms, (long)s_wall_ms - (long)audio_ms,
                       (unsigned long)s->frames, audcap_align_name(s_align), (unsigned long)s->packets, (unsigned long)s->good,
@@ -676,14 +698,20 @@ static esp_err_t status_api(httpd_req_t *req)
                       (unsigned long)s->max_bytes, (unsigned long)s->gap_events, (unsigned long)s->gap_uframes, (unsigned long)s->max_gap_run,
                       (unsigned long)s_cb_count, (unsigned long)s_max_cb_gap_us, s_min_in_flight, (unsigned long)s_xfer_fail,
                       (unsigned long)s_submit_fail, (unsigned long)s_out_bad,
-                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+                      (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                      (unsigned long)s_pkt_status[0], (unsigned long)s_pkt_status[1], (unsigned long)s_pkt_status[2],
+                      (unsigned long)s_pkt_status[3], (unsigned long)s_pkt_status[4], (unsigned long)s_pkt_status[5],
+                      (unsigned long)s_pkt_status[6], (unsigned long)s_pkt_status[7], (unsigned long)s_xfer_status[0],
+                      (unsigned long)s_xfer_status[1], (unsigned long)s_xfer_status[2], (unsigned long)s_xfer_status[3],
+                      (unsigned long)s_xfer_status[4], (unsigned long)s_xfer_status[5], (unsigned long)s_xfer_status[6],
+                      (unsigned long)s_xfer_status[7]);
         uint32_t shown = s->gap_events < AUDCAP_MAX_GAPS ? s->gap_events : AUDCAP_MAX_GAPS;
         for (uint32_t i = 0; i < shown; i++) {
             n += snprintf(b + n, 4096 - n, "%s{\"at_ms\":%lu,\"microframes\":%lu}", i ? "," : "",
                           (unsigned long)(s->gap_at_frame[i] * 1000ULL / RATE), (unsigned long)s->gap_len[i]);
         }
         n += snprintf(b + n, 4096 - n, "],\"levels\":[");
-        for (uint32_t c = 0; c < s_nch; c++) {
+        for (uint32_t c = 0; c < s_nch && s_store.frames > 0; c++) {
             char pk[16], rm[16];
             fmt_db(pk, sizeof(pk), s_lv[c].peak_db);
             fmt_db(rm, sizeof(rm), s_lv[c].rms_db);
