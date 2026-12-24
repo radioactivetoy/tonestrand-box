@@ -535,7 +535,7 @@ static esp_err_t json_reply(httpd_req_t *req, const char *status, const char *bo
 
 /* A firmware that can record the pedal's audio says so here (docs/audio-capture-protocol.md); a missing field means it cannot. */
 #if CONFIG_TONERELAY_AUDIO
-#define AUDIO_CAP ",\"audio\":{\"version\":1,\"max_seconds\":10,\"rate\":48000,\"signals\":[\"none\",\"sweep\"],\"signal_max_level_db\":-24}"
+#define AUDIO_CAP ",\"audio\":{\"version\":1,\"max_seconds\":10,\"rate\":48000,\"signals\":[\"none\",\"sweep\"],\"signal_max_level_db\":-24,\"live_fetch\":true}"
 #else
 #define AUDIO_CAP ""
 #endif

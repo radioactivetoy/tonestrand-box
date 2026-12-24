@@ -55,7 +55,7 @@ Answers at once, the recording runs on in the background (about `seconds` + 1 s)
 
 `X-Audio-Id`, `X-Audio-Offset`, `X-Audio-Frames` (frames in this answer, fewer than asked at the end of the clip), `X-Audio-Total`, `X-Audio-Bytes`, `X-Audio-Rate: 48000`, `X-Audio-Format: s24le`.
 
-An `offset` equal to the total answers 200 with no body and `X-Audio-Frames: 0`. The pieces can be fetched in any order and again; a failed piece is repeated with the same offset. Advice: one request at a time; the whole mono dry channel (`pair=5`, 10 s = 1.4 MB) in one request with a timeout of 30 s, or pieces of 24000 frames (1 s) with the connection kept open; no pauses needed; a failed piece is repeated with the same offset. Fetching while `recording` answers `busy`.
+An `offset` equal to the total answers 200 with no body and `X-Audio-Frames: 0`. The pieces can be fetched in any order and again; a failed piece is repeated with the same offset. Advice: one request at a time; the whole mono dry channel (`pair=5`, 10 s = 1.4 MB) in one request with a timeout of 30 s, or pieces of 24000 frames (1 s) with the connection kept open; no pauses needed; a failed piece is repeated with the same offset. **Live fetch** (capability `live_fetch: true`): while the state is `recording`, a piece whose frames are all captured already (`offset+frames` at most the status `frames`) is served, with the same rules; anything beyond answers 409 `not_yet` (not an error state: ask again shortly). Samples in a live piece are read as right-justified like the pedal sends them (the final check at the end of the recording is for the levels only). `X-Audio-Total` is the planned length while recording. Without the flag, fetching while `recording` answers `busy`.
 
 ### Free it: `POST /api/audio/discard?id=7`
 
@@ -70,7 +70,8 @@ Every failure is `{"ok":false,"error":"<code>","message":"<text for a person>"}`
 | 401 | `unauthorized` | missing or wrong token |
 | 400 | `bad_request` | a parameter is missing or out of range |
 | 404 | `no_such_recording` | `id` is not the current clip, or there is none |
-| 409 | `busy` | a recording is running |
+| 409 | `busy` | a recording is running (a new start, or a firmware without `live_fetch`) |
+| 409 | `not_yet` | live fetch: those frames are not captured yet |
 | 409 | `no_pedal` | no pedal on the Box's USB port |
 | 409 | `restart_needed` | an earlier recording left USB transfers behind; restart the Box |
 | 500 | `no_memory` | the clip does not fit |

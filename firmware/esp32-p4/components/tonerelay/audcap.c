@@ -1142,21 +1142,28 @@ static esp_err_t api_chunk(httpd_req_t *req)
     if (!authorized(req)) {
         return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
     }
-    if (s_state == ST_RUNNING) {
-        return err_reply(req, "409 Conflict", "busy", "a recording is running");
-    }
+    /* While the recording runs, frames already captured can be fetched ("live"); asking beyond them answers 409 not_yet */
+    bool live = s_state == ST_RUNNING;
     int id = query_int(req, "id", -1), pair = query_int(req, "pair", 0), offset = query_int(req, "offset", -1);
     int frames = query_int(req, "frames", 2048);
     /* pair 12/34/56/78: stereo (6 bytes a frame); channel 1..7: that one channel alone (3 bytes a frame) */
     bool mono = pair >= 1 && pair <= 7;
     uint32_t ch = mono ? (uint32_t)(pair - 1) : pair == 12 ? 0 : pair == 34 ? 2 : pair == 56 ? 4 : pair == 78 ? 6 : 99;
-    if (!have_clip() || id != (int)s_id) {
+    if (live ? (!s_store.data || id != (int)s_id) : (!have_clip() || id != (int)s_id)) {
         return err_reply(req, "404 Not Found", "no_such_recording", "no recording with that id");
     }
-    if (ch + 1 >= s_nch || offset < 0 || offset > (int)s_store.frames || frames < 1 || frames > (int)(MAX_SECONDS * RATE)) {
+    __sync_synchronize();
+    uint32_t avail = s_store.frames; /* data below this count is final */
+    audcap_align_t align = live ? AUDCAP_ALIGN_RIGHT : s_align; /* the pedal sends right-justified; checked when the recording ends */
+    if (live && (offset < 0 || frames < 1 || (int64_t)offset + frames > (int64_t)avail)) {
+        if (offset >= 0 && frames >= 1) {
+            return err_reply(req, "409 Conflict", "not_yet", "those frames are not recorded yet; ask again shortly");
+        }
+    }
+    if (ch + 1 >= s_nch || offset < 0 || offset > (int)avail || frames < 1 || frames > (int)(MAX_SECONDS * RATE)) {
         return err_reply(req, "400 Bad Request", "bad_request", "pair 12/34/56/78 or channel 1..7, offset within the clip, frames 1 to the whole clip");
     }
-    uint32_t n = s_store.frames - (uint32_t)offset;
+    uint32_t n = avail - (uint32_t)offset;
     if (n > (uint32_t)frames) {
         n = (uint32_t)frames;
     }
@@ -1170,7 +1177,7 @@ static esp_err_t api_chunk(httpd_req_t *req)
     httpd_resp_set_hdr(req, "X-Audio-Offset", h_off);
     snprintf(h_frames, sizeof(h_frames), "%lu", (unsigned long)n);
     httpd_resp_set_hdr(req, "X-Audio-Frames", h_frames);
-    snprintf(h_total, sizeof(h_total), "%lu", (unsigned long)s_store.frames);
+    snprintf(h_total, sizeof(h_total), "%lu", (unsigned long)(live ? (uint32_t)s_seconds * RATE : s_store.frames));
     httpd_resp_set_hdr(req, "X-Audio-Total", h_total);
     snprintf(h_bytes, sizeof(h_bytes), "%lu", (unsigned long)(n * (mono ? 3 : 6)));
     httpd_resp_set_hdr(req, "X-Audio-Bytes", h_bytes);
@@ -1184,7 +1191,7 @@ static esp_err_t api_chunk(httpd_req_t *req)
     esp_err_t e = ESP_OK;
     for (uint32_t done = 0; done < n && e == ESP_OK;) {
         uint32_t k = n - done > 2048 ? 2048 : n - done;
-        audcap_pair_chunk24(buf, s_store.data, (uint32_t)offset + done, k, s_rec.nch, ch, s_align);
+        audcap_pair_chunk24(buf, s_store.data, (uint32_t)offset + done, k, s_rec.nch, ch, align);
         size_t len = k * 6;
         if (mono) {
             for (uint32_t i = 0; i < k; i++) {
