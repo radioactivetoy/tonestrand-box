@@ -3,6 +3,7 @@
 # Bench firmware only: it is not part of any release. See docs/dev/audio-test.md.
 CONFIG_TONERELAY_AUDIO_TEST=y
 # Wi-Fi sending speed: the default 5.7 KB TCP window caps a 30 ms link at about 0.17 MB/s (measured on the Box); a clip is megabytes
-CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
-CONFIG_LWIP_TCP_WND_DEFAULT=32768
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=65535
+CONFIG_LWIP_TCP_WND_DEFAULT=65535
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=32

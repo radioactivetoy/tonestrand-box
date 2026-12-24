@@ -83,6 +83,7 @@ bool tonerelay_wifi_sta_configured(void);
 bool tonerelay_wifi_sta_up(void);
 bool tonerelay_ble_up(void);
 /* How often the box lost its router since boot, the reason code of the last time (esp_wifi_types.h), and how long ago it was. */
+int tonerelay_wifi_rssi(int *channel);
 void tonerelay_wifi_diag(uint32_t *count, int *reason, uint32_t *secs_ago);
 
 void tonerelay_catalog_start(void);

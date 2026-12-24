@@ -913,3 +913,16 @@ void tonerelay_wifi_diag(uint32_t *count, int *reason, uint32_t *secs_ago)
         *secs_ago = s_dis_count ? (uint32_t)((esp_timer_get_time() - s_dis_us) / 1000000) : 0;
     }
 }
+
+/* Signal strength of the router link in dBm and its channel, or 0 when the box is not a station right now. */
+int tonerelay_wifi_rssi(int *channel)
+{
+    wifi_ap_record_t rec;
+    if (s_sta_up && esp_wifi_sta_get_ap_info(&rec) == ESP_OK) {
+        if (channel) {
+            *channel = rec.primary;
+        }
+        return rec.rssi;
+    }
+    return 0;
+}

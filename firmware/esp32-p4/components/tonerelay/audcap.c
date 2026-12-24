@@ -854,8 +854,9 @@ static int wifi_json(char *out, size_t cap)
     uint32_t cnt, ago;
     int reason;
     tonerelay_wifi_diag(&cnt, &reason, &ago);
-    return snprintf(out, cap, ",\"wifi\":{\"disconnects\":%lu,\"last_reason\":%d,\"last_s_ago\":%lu}", (unsigned long)cnt, reason,
-                    (unsigned long)ago);
+    int chan = 0, rssi = tonerelay_wifi_rssi(&chan);
+    return snprintf(out, cap, ",\"wifi\":{\"disconnects\":%lu,\"last_reason\":%d,\"last_s_ago\":%lu,\"rssi\":%d,\"channel\":%d}",
+                    (unsigned long)cnt, reason, (unsigned long)ago, rssi, chan);
 }
 
 static esp_err_t err_reply(httpd_req_t *req, const char *status, const char *code, const char *msg)
