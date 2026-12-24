@@ -1,0 +1,75 @@
+# Audio capture protocol (version 1)
+
+How a client (ToneStrand) asks the Box to record a short clip of the pedal's USB audio and fetches it over Wi-Fi. The clip is for analysis (levels, frequency response, tone matching): it is a few seconds at most, nobody listens live, and delay does not matter, but the clip must be complete. Status: **draft**, written before the firmware; the bench test behind it is in `docs/dev/audio-test.md`.
+
+## What the Box does
+
+- The Box is a second USB client of the pedal: it takes the pedal's audio streaming interfaces only while it records, and never touches the editing interface. Editing through the Box keeps working during a recording (bench result: 88 editing packets in, 86 out, no loss beyond 2 lost 125 µs slots in 10 s).
+- During a recording the Box also runs the pedal's playback stream with silence. The HX Stomp only streams its recording side that way (recording interface switched on before playback). Nothing audible is sent and nothing is written to the pedal.
+- The clip is kept in the Box's RAM (up to 10 s of all 8 channels, about 15 MB) until it is discarded, the next recording starts, or the Box restarts.
+- One recording at a time. Wi-Fi is shared with editing: fetch the clip in small pieces (below), not in one transfer.
+
+## Is it there?
+
+`GET /api/relay` (the existing endpoint) carries `"audio":{"version":1,"max_seconds":10,"rate":48000}` when the firmware can record. **A missing `audio` field means it cannot.** Every other call below answers 404 on such a firmware.
+
+## Calls
+
+All calls need the same `Authorization: Bearer <token>` as `/raw` and `/api/relay`. Plain HTTP, like the rest of the Box.
+
+### Start: `POST /api/audio/record?seconds=5`
+
+`seconds` is 1 to 10 (default 5). Answers at once, the recording runs on in the background (about `seconds` + 1 s):
+
+```json
+{"ok":true,"id":7,"seconds":5}
+```
+
+`id` names this recording; each start makes a new one and drops the previous clip.
+
+### Status: `GET /api/audio/status`
+
+```json
+{"ok":true,"version":1,"state":"ready","id":7,"seconds":5,"rate":48000,"format":"s24le",
+ "frames":240150,"pairs":["12","34","56","78"],
+ "quality":{"audio_ms":5003,"wall_ms":5004,"missing_ms":1,"dropouts":0,"longest_dropout_us":125,"editing_session_open":true},
+ "levels":[{"channel":1,"peak_db":-7.6,"rms_db":-22.2,"clipped":0}, "... eight entries ..."],
+ "error":null}
+```
+
+- `state`: `idle` (nothing yet or discarded), `recording`, `ready` (clip complete enough to fetch), `error`.
+- `levels` are the Box's own measurement in dBFS over the whole clip (silence is -200). `quality.dropouts` counts gaps of one or more missing 125 µs slots; `missing_ms` is the audio shorter than the clock time. A clip with `dropouts` above 0 is still returned: the client decides.
+- While `recording`, `frames` grows and `quality`/`levels` are absent. In `error`, `error` is `{"code":"...","message":"..."}` (codes below) and a partial clip can exist (then `frames` is above 0).
+- Which pair is which (processed, dry) is the client's knowledge of the pedal (HX Stomp: 1/2 processed, 5/6 dry guitar). The Box does not interpret.
+
+### Fetch a piece: `GET /api/audio/chunk?id=7&pair=12&offset=0&frames=2048`
+
+`pair` is `12`, `34`, `56` or `78`. `offset` and `frames` count audio frames from the start of the clip; `frames` is at most 4096. The answer is the bytes only, `application/octet-stream`: **24-bit signed little-endian samples, interleaved left, right, 3 bytes each** (6 bytes a frame, full scale is plus/minus 8388607), with these headers:
+
+`X-Audio-Id`, `X-Audio-Offset`, `X-Audio-Frames` (frames in this answer, fewer than asked at the end of the clip), `X-Audio-Total`, `X-Audio-Rate: 48000`, `X-Audio-Format: s24le`.
+
+An `offset` equal to the total answers 200 with no body and `X-Audio-Frames: 0`. The pieces can be fetched in any order and again; a failed piece is repeated with the same offset. Advice: one request at a time, 2048 frames each (12 KB), a short pause between requests, a 5 s timeout, up to 3 repeats of a piece. Fetching while `recording` answers `busy`.
+
+### Free it: `POST /api/audio/discard?id=7`
+
+Frees the memory. `{"ok":true}`. A client should call it when it has the clip. Unknown `id`: `no_such_recording`.
+
+## Errors
+
+Every failure is `{"ok":false,"error":"<code>","message":"<text for a person>"}` with the HTTP status below.
+
+| status | code | meaning |
+|---|---|---|
+| 401 | `unauthorized` | missing or wrong token |
+| 400 | `bad_request` | a parameter is missing or out of range |
+| 404 | `no_such_recording` | `id` is not the current clip, or there is none |
+| 409 | `busy` | a recording is running |
+| 409 | `no_pedal` | no pedal on the Box's USB port |
+| 409 | `restart_needed` | an earlier recording left USB transfers behind; restart the Box |
+| 500 | `no_memory` | the clip does not fit |
+
+Failures that happen during the recording appear as `state: "error"` in the status with these codes: `no_pedal`, `pedal_no_audio` (the pedal sent nothing), `usb_failed`, `device_gone`, `no_memory`, `restart_needed`.
+
+## Not in version 1
+
+A test signal played into the pedal (USB 5/6), a live stream, anything but 48 kHz. The bench endpoints `/api/audiotest/*` exist only in test builds and are not part of this protocol.
