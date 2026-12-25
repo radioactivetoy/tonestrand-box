@@ -856,8 +856,13 @@ static int wifi_json(char *out, size_t cap)
     int reason;
     tonerelay_wifi_diag(&cnt, &reason, &ago);
     int chan = 0, rssi = tonerelay_wifi_rssi(&chan);
-    return snprintf(out, cap, ",\"wifi\":{\"disconnects\":%lu,\"last_reason\":%d,\"last_s_ago\":%lu,\"rssi\":%d,\"channel\":%d}",
-                    (unsigned long)cnt, reason, (unsigned long)ago, rssi, chan);
+    return snprintf(out, cap,
+                    ",\"wifi\":{\"disconnects\":%lu,\"last_reason\":%d,\"last_s_ago\":%lu,\"rssi\":%d,\"channel\":%d},"
+                    "\"heap\":{\"internal_free\":%lu,\"internal_min\":%lu,\"uptime_s\":%lu}",
+                    (unsigned long)cnt, reason, (unsigned long)ago, rssi, chan,
+                    (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                    (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                    (unsigned long)(esp_timer_get_time() / 1000000));
 }
 
 static esp_err_t err_reply(httpd_req_t *req, const char *status, const char *code, const char *msg)
@@ -1152,19 +1157,19 @@ static esp_err_t api_status(httpd_req_t *req)
     if (st == ST_DONE && !s_store.data) {
         state = "idle";
     }
-    char *b = malloc(2048);
+    char *b = malloc(3072);
     if (!b) {
         return err_reply(req, "500 Internal Server Error", "no_memory", "out of memory");
     }
     uint32_t frames = (st == ST_RUNNING) ? (uint32_t)s_stats.frames : s_store.data ? s_store.frames : 0;
-    int n = snprintf(b, 2048,
+    int n = snprintf(b, 3072,
                      "{\"ok\":true,\"version\":1,\"state\":\"%s\",\"id\":%lu,\"seconds\":%lu,\"rate\":%d,\"format\":\"s24le\","
                      "\"frames\":%lu,\"pairs\":[\"12\",\"34\",\"56\",\"78\"]",
                      state, (unsigned long)s_id, (unsigned long)s_seconds, RATE, (unsigned long)frames);
     if ((st == ST_DONE || st == ST_ERROR) && s_ran && s_store.data && s_store.frames > 0) {
         const audcap_stats_t *a = &s_stats;
         uint32_t audio_ms = (uint32_t)(a->frames * 1000 / RATE);
-        n += snprintf(b + n, 2048 - n,
+        n += snprintf(b + n, 3072 - n,
                       ",\"quality\":{\"audio_ms\":%lu,\"wall_ms\":%lu,\"missing_ms\":%ld,\"dropouts\":%lu,\"longest_dropout_us\":%lu,"
                       "\"editing_session_open\":%s},\"levels\":[",
                       (unsigned long)audio_ms, (unsigned long)s_wall_ms, (long)s_wall_ms - (long)audio_ms, (unsigned long)a->gap_events,
@@ -1173,26 +1178,26 @@ static esp_err_t api_status(httpd_req_t *req)
             char pk[16], rm[16];
             fmt_db(pk, sizeof(pk), s_lv[c].peak_db);
             fmt_db(rm, sizeof(rm), s_lv[c].rms_db);
-            n += snprintf(b + n, 2048 - n, "%s{\"channel\":%lu,\"peak_db\":%s,\"rms_db\":%s,\"clipped\":%lu}", c ? "," : "",
+            n += snprintf(b + n, 3072 - n, "%s{\"channel\":%lu,\"peak_db\":%s,\"rms_db\":%s,\"clipped\":%lu}", c ? "," : "",
                           (unsigned long)(c + 1), pk, rm, (unsigned long)s_lv[c].clipped);
         }
-        n += snprintf(b + n, 2048 - n, "]");
+        n += snprintf(b + n, 3072 - n, "]");
     }
     {
         char lvs[16];
         fmt_db(lvs, sizeof(lvs), s_sig_db);
         if (s_sig_on) {
-            n += snprintf(b + n, 2048 - n, ",\"signal\":{\"kind\":\"sweep\",\"level_db\":%s,\"played\":%s,\"muted\":%s}", lvs,
+            n += snprintf(b + n, 3072 - n, ",\"signal\":{\"kind\":\"sweep\",\"level_db\":%s,\"played\":%s,\"muted\":%s}", lvs,
                           s_play_pos > (uint32_t)SIG_LEAD_S * RATE ? "true" : "false", s_sig_muted ? "true" : "false");
         } else {
-            n += snprintf(b + n, 2048 - n, ",\"signal\":{\"kind\":\"none\",\"played\":false}");
+            n += snprintf(b + n, 3072 - n, ",\"signal\":{\"kind\":\"none\",\"played\":false}");
         }
     }
-    n += wifi_json(b + n, 2048 - n);
+    n += wifi_json(b + n, 3072 - n);
     if (st == ST_ERROR || partial_error) {
-        n += snprintf(b + n, 2048 - n, ",\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}", s_code[0] ? s_code : "usb_failed", s_err);
+        n += snprintf(b + n, 3072 - n, ",\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}", s_code[0] ? s_code : "usb_failed", s_err);
     } else {
-        n += snprintf(b + n, 2048 - n, ",\"error\":null}");
+        n += snprintf(b + n, 3072 - n, ",\"error\":null}");
     }
     esp_err_t e = reply(req, "200 OK", b);
     free(b);
@@ -1246,7 +1251,8 @@ static esp_err_t api_chunk(httpd_req_t *req)
     httpd_resp_set_hdr(req, "X-Audio-Rate", "48000");
     httpd_resp_set_hdr(req, "X-Audio-Format", "s24le");
     /* sent in blocks of 2048 frames as one chunked answer: a long piece needs no memory for itself */
-    uint8_t *buf = malloc(2048 * 6);
+    /* PSRAM, not the scarce internal heap that the Wi-Fi, USB and editing relay need (min free was 7.6 KB once) */
+    uint8_t *buf = heap_caps_malloc(2048 * 6, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) {
         return err_reply(req, "500 Internal Server Error", "no_memory", "out of memory");
     }
@@ -1267,7 +1273,7 @@ static esp_err_t api_chunk(httpd_req_t *req)
     if (e == ESP_OK) {
         e = httpd_resp_send_chunk(req, NULL, 0);
     }
-    free(buf);
+    heap_caps_free(buf);
     return e;
 }
 
