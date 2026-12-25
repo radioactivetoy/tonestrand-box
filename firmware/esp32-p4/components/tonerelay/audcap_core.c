@@ -1,6 +1,7 @@
 #include "audcap_core.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 void audcap_stats_reset(audcap_stats_t *s)
@@ -216,4 +217,40 @@ void audcap_pair_chunk24(uint8_t *out, const uint8_t *data, uint32_t first, uint
             o[2] = (uint8_t)(v >> 24);
         }
     }
+}
+
+void audcap_probe_stage(audcap_probe_t *p, const char *name, bool answered)
+{
+    size_t l = strlen(p->stages);
+    size_t need = strlen(name) + 3 + (l ? 1 : 0);
+    if (l + need >= sizeof(p->stages)) {
+        return;
+    }
+    snprintf(p->stages + l, sizeof(p->stages) - l, "%s%s=%d", l ? "," : "", name, answered ? 1 : 0);
+}
+
+int audcap_probe_json(char *out, size_t cap, const audcap_probe_t *p, bool leading_comma)
+{
+    if (cap == 0) {
+        return 0;
+    }
+    int n = snprintf(out, cap, "%s\"editing_probe\":{\"runs\":%lu,\"answered\":%lu", leading_comma ? "," : "", (unsigned long)p->runs,
+                     (unsigned long)p->answered);
+    if (n < 0 || (size_t)n >= cap) {
+        return (int)cap - 1;
+    }
+    int m;
+    if (p->have) {
+        m = snprintf(out + n, cap - n,
+                     ",\"last\":{\"answered\":%s,\"ms\":%lu,\"bytes\":%lu,\"head\":\"%s\",\"open\":%d,\"closed\":%s,\"boot\":%s,"
+                     "\"at_s\":%lu,\"stages\":\"%s\"}}",
+                     p->answered_last ? "true" : "false", (unsigned long)p->ms, (unsigned long)p->bytes, p->head, p->open_rc,
+                     p->closed_last ? "true" : "false", p->boot_last ? "true" : "false", (unsigned long)p->at_s, p->stages);
+    } else {
+        m = snprintf(out + n, cap - n, ",\"last\":null}");
+    }
+    if (m < 0) {
+        return n;
+    }
+    return (size_t)(n + m) >= cap ? (int)cap - 1 : n + m;
 }

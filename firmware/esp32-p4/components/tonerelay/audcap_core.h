@@ -84,6 +84,22 @@ void audcap_pair_chunk(uint8_t *out, const uint8_t *data, uint32_t first, uint32
 /* The same two channels as packed 24-bit signed little-endian samples, interleaved left, right (6 bytes a frame). */
 void audcap_pair_chunk24(uint8_t *out, const uint8_t *data, uint32_t first, uint32_t n, uint32_t nch, uint32_t ch, audcap_align_t a);
 
+
+/* The editing-channel probe's result, as the JSON fragment `"editing_probe":{...}` (pure so a host test checks it). */
+typedef struct {
+    uint32_t runs, answered;
+    bool have, answered_last, closed_last, boot_last;
+    uint32_t ms, bytes, at_s;
+    int open_rc;
+    char head[49];
+    char stages[128]; /* "hello=0,resend=0,...": every step tried and whether an answer came after it */
+} audcap_probe_t;
+
+/* Appends "name=0|1" to p->stages (comma separated); a step that does not fit is dropped. */
+void audcap_probe_stage(audcap_probe_t *p, const char *name, bool answered);
+/* Writes the fragment; returns the length written (at most cap - 1). */
+int audcap_probe_json(char *out, size_t cap, const audcap_probe_t *p, bool leading_comma);
+
 #ifdef __cplusplus
 }
 #endif

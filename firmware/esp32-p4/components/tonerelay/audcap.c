@@ -1229,28 +1229,11 @@ static esp_err_t api_record(httpd_req_t *req)
  * on the control channel, flag 0x28), then ToneStrand's closing message, then the interface is released again. It shows whether the pedal's
  * editing channel answers at all, without a client. It writes nothing to the pedal. It never runs while a client or a recording has the
  * pedal; a client that connects during the second or so it takes is refused with "box_session_open" and the app asks again. */
-static struct {
-    uint32_t runs, answered;
-    bool have, answered_last, closed_last, boot_last;
-    uint32_t ms, bytes, at_s;
-    int open_rc;
-    char head[49];
-    char stages[96];
-} s_probe;
+static audcap_probe_t s_probe;
 
 static int probe_json(char *out, size_t cap, bool leading_comma)
 {
-    int n = snprintf(out, cap, "%s\"editing_probe\":{\"runs\":%lu,\"answered\":%lu", leading_comma ? "," : "", (unsigned long)s_probe.runs,
-                     (unsigned long)s_probe.answered);
-    if (s_probe.have) {
-        n += snprintf(out + n, cap - n,
-                      ",\"last\":{\"answered\":%s,\"ms\":%lu,\"bytes\":%lu,\"head\":\"%s\",\"open\":%d,\"closed\":%s,\"boot\":%s,\"at_s\":%lu,\"stages\":\"%s\"}}",
-                      s_probe.answered_last ? "true" : "false", (unsigned long)s_probe.ms, (unsigned long)s_probe.bytes, s_probe.head,
-                      s_probe.open_rc, s_probe.closed_last ? "true" : "false", s_probe.boot_last ? "true" : "false", (unsigned long)s_probe.at_s, s_probe.stages);
-    } else {
-        n += snprintf(out + n, cap - n, ",\"last\":null}");
-    }
-    return n;
+    return audcap_probe_json(out, cap, &s_probe, leading_comma);
 }
 
 /* frame: u24 length 12, flags 0x28, to 0x1001, from 0x03ef; channel header seq 0, type HELLO, field 0x21000100; tail 00 10 00 00 */
@@ -1286,10 +1269,7 @@ static bool probe_hello(int wait_ms, uint32_t *ms, uint32_t *bytes, char *head)
 
 static void probe_stage(const char *name, bool ok)
 {
-    size_t l = strlen(s_probe.stages);
-    if (l + 16 < sizeof(s_probe.stages)) {
-        snprintf(s_probe.stages + l, sizeof(s_probe.stages) - l, "%s%s=%d", l ? "," : "", name, ok ? 1 : 0);
-    }
+    audcap_probe_stage(&s_probe, name, ok);
 }
 
 /* recover=true: when the plain handshake is not answered, tries in turn (each followed by another handshake) a resend of the handshake, a
@@ -1331,6 +1311,18 @@ static int run_probe(bool boot, bool recover)
                 helix_usb_clear_endpoints();
                 ok = probe_hello(900, &ms, &bytes, head);
                 probe_stage("clearhalt", ok);
+            }
+            if (!ok) { /* unconfigure and configure again: the pedal drops all its endpoint state, as after a replug of the data lines */
+                const uint8_t dev_out = USB_BM_REQUEST_TYPE_DIR_OUT | USB_BM_REQUEST_TYPE_TYPE_STANDARD | USB_BM_REQUEST_TYPE_RECIP_DEVICE;
+                int s0 = helix_usb_control(dev_out, USB_B_REQUEST_SET_CONFIGURATION, 0, 0);
+                vTaskDelay(pdMS_TO_TICKS(100));
+                int s1 = helix_usb_control(dev_out, USB_B_REQUEST_SET_CONFIGURATION, 1, 0);
+                vTaskDelay(pdMS_TO_TICKS(100));
+                helix_usb_clear_endpoints();
+                ok = probe_hello(1200, &ms, &bytes, head);
+                char nm[24];
+                snprintf(nm, sizeof(nm), "config%d%d", s0 == 0, s1 == 0);
+                probe_stage(nm, ok);
             }
             if (!ok) {
                 static const uint16_t dev[3] = {0x1001, 0x1002, 0x1080};

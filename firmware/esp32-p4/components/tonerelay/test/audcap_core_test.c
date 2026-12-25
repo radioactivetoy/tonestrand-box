@@ -121,6 +121,28 @@ int main(void)
         }
         free(buf);
     }
+    {   /* the probe's JSON: every field, the steps list, and the cut-off at a small buffer */
+        audcap_probe_t pr;
+        memset(&pr, 0, sizeof(pr));
+        char out[400];
+        audcap_probe_json(out, sizeof(out), &pr, true);
+        assert(strcmp(out, ",\"editing_probe\":{\"runs\":0,\"answered\":0,\"last\":null}") == 0);
+        pr.runs = 3; pr.answered = 1; pr.have = true; pr.answered_last = false; pr.boot_last = false; pr.at_s = 128; pr.open_rc = 0;
+        audcap_probe_stage(&pr, "hello", false);
+        audcap_probe_stage(&pr, "resend", false);
+        audcap_probe_stage(&pr, "setif0", true);
+        assert(strcmp(pr.stages, "hello=0,resend=0,setif0=1") == 0);
+        audcap_probe_json(out, sizeof(out), &pr, false);
+        assert(strcmp(out, "\"editing_probe\":{\"runs\":3,\"answered\":1,\"last\":{\"answered\":false,\"ms\":0,\"bytes\":0,\"head\":\"\","
+                           "\"open\":0,\"closed\":false,\"boot\":false,\"at_s\":128,\"stages\":\"hello=0,resend=0,setif0=1\"}}") == 0);
+        char tiny[30];
+        int n = audcap_probe_json(tiny, sizeof(tiny), &pr, false);
+        assert(n == (int)strlen(tiny) && n == 29);
+        for (int i = 0; i < 40; i++) {
+            audcap_probe_stage(&pr, "closeall", false);
+        }
+        assert(strlen(pr.stages) < sizeof(pr.stages));
+    }
     uint8_t quiet[32 * 4] = {0};
     assert(audcap_detect_align(quiet, 4, 8, NULL, NULL) == AUDCAP_ALIGN_UNKNOWN);
     uint8_t mixed[8] = {1, 2, 3, 0x55, 0, 0, 0, 0};
