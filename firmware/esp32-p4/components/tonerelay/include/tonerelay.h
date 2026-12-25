@@ -20,6 +20,8 @@ void tonerelay_start(void);
 int helix_usb_start(void);
 int helix_usb_open(uint16_t *pid_out);
 int helix_usb_close(void);
+int helix_usb_control(uint8_t type, uint8_t req, uint16_t value, uint16_t index); /* diagnostic probe only */
+void helix_usb_clear_endpoints(void);
 int helix_usb_send(const uint8_t *data, size_t len, uint32_t timeout_ms);
 int helix_usb_recv(uint8_t *buf, size_t buf_len, size_t *out_len, uint32_t timeout_ms);
 bool helix_usb_present(void);

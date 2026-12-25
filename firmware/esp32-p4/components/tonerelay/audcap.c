@@ -1235,6 +1235,7 @@ static struct {
     uint32_t ms, bytes, at_s;
     int open_rc;
     char head[49];
+    char stages[96];
 } s_probe;
 
 static int probe_json(char *out, size_t cap, bool leading_comma)
@@ -1245,49 +1246,107 @@ static int probe_json(char *out, size_t cap, bool leading_comma)
         n += snprintf(out + n, cap - n,
                       ",\"last\":{\"answered\":%s,\"ms\":%lu,\"bytes\":%lu,\"head\":\"%s\",\"open\":%d,\"closed\":%s,\"boot\":%s,\"at_s\":%lu}}",
                       s_probe.answered_last ? "true" : "false", (unsigned long)s_probe.ms, (unsigned long)s_probe.bytes, s_probe.head,
-                      s_probe.open_rc, s_probe.closed_last ? "true" : "false", s_probe.boot_last ? "true" : "false", (unsigned long)s_probe.at_s);
+                      s_probe.open_rc, s_probe.closed_last ? "true" : "false", s_probe.boot_last ? "true" : "false", (unsigned long)s_probe.at_s, s_probe.stages);
     } else {
         n += snprintf(out + n, cap - n, ",\"last\":null}");
     }
     return n;
 }
 
-static int run_probe(bool boot)
+/* frame: u24 length 12, flags 0x28, to 0x1001, from 0x03ef; channel header seq 0, type HELLO, field 0x21000100; tail 00 10 00 00 */
+static const uint8_t PROBE_HELLO[20] = {0x0c, 0x00, 0x00, 0x28, 0x01, 0x10, 0xef, 0x03, 0x00, 0x00, 0x00, 0x02,
+                                        0x00, 0x01, 0x00, 0x21, 0x00, 0x10, 0x00, 0x00};
+
+/* Sends the handshake once and waits for any answer. */
+static bool probe_hello(int wait_ms, uint32_t *ms, uint32_t *bytes, char *head)
+{
+    uint8_t buf[512];
+    size_t n = 0;
+    int64_t t0 = esp_timer_get_time();
+    if (helix_usb_send(PROBE_HELLO, sizeof(PROBE_HELLO), 500) != 0) {
+        return false;
+    }
+    int64_t end = t0 + (int64_t)wait_ms * 1000;
+    while (esp_timer_get_time() < end) {
+        int left = (int)((end - esp_timer_get_time()) / 1000);
+        if (left < 1) {
+            break;
+        }
+        if (helix_usb_recv(buf, sizeof(buf), &n, (uint32_t)left) == 0 && n > 0) {
+            *ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+            *bytes = (uint32_t)n;
+            for (size_t i = 0; i < n && i < 24; i++) {
+                snprintf(head + i * 2, 3, "%02x", buf[i]);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static void probe_stage(const char *name, bool ok)
+{
+    size_t l = strlen(s_probe.stages);
+    if (l + 16 < sizeof(s_probe.stages)) {
+        snprintf(s_probe.stages + l, sizeof(s_probe.stages) - l, "%s%s=%d", l ? "," : "", name, ok ? 1 : 0);
+    }
+}
+
+/* recover=true: when the plain handshake is not answered, tries in turn (each followed by another handshake) a resend of the handshake, a
+ * SET_INTERFACE of the editing interface (it resets the endpoints' data toggles), CLEAR_FEATURE ENDPOINT_HALT on both endpoints, and the
+ * closing message on all three channels. The stage that gets an answer is in `stages`. Nothing here writes to the pedal's presets. */
+static int run_probe(bool boot, bool recover)
 {
     if (s_probe_busy || s_state == ST_RUNNING || helix_usb_claimed() || !helix_usb_present()) {
         return -1;
     }
     s_probe_busy = true;
+    s_probe.stages[0] = 0;
     uint16_t pid = 0;
     int rc = helix_usb_open(&pid);
     bool ok = false, closed = false;
     uint32_t ms = 0, bytes = 0;
     char head[49] = "";
     if (rc == 0) {
-        /* frame: u24 length 12, flags 0x28, to 0x1001, from 0x03ef; channel header seq 0, type HELLO, field 0x21000100; tail 00 10 00 00 */
-        static const uint8_t hello[20] = {0x0c, 0x00, 0x00, 0x28, 0x01, 0x10, 0xef, 0x03, 0x00, 0x00, 0x00, 0x02,
-                                          0x00, 0x01, 0x00, 0x21, 0x00, 0x10, 0x00, 0x00};
         /* ToneStrand's close_service after a handshake (sequence 2, type HELLO, nothing acknowledged): length 8, flags 0x18 */
-        static const uint8_t bye[16] = {0x08, 0x00, 0x00, 0x18, 0x01, 0x10, 0xef, 0x03, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00};
+        uint8_t bye[16] = {0x08, 0x00, 0x00, 0x18, 0x01, 0x10, 0xef, 0x03, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00};
         uint8_t buf[512];
         size_t n = 0;
-        int64_t t0 = esp_timer_get_time();
-        if (helix_usb_send(hello, sizeof(hello), 500) == 0) {
-            int64_t end = t0 + 1500000;
-            while (esp_timer_get_time() < end) {
-                int left = (int)((end - esp_timer_get_time()) / 1000);
-                if (left < 1) {
-                    break;
-                }
-                if (helix_usb_recv(buf, sizeof(buf), &n, (uint32_t)left) == 0 && n > 0) {
-                    ok = true;
-                    ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
-                    bytes = (uint32_t)n;
-                    for (size_t i = 0; i < n && i < 24; i++) {
-                        snprintf(head + i * 2, 3, "%02x", buf[i]);
+        ok = probe_hello(1500, &ms, &bytes, head);
+        probe_stage("hello", ok);
+        if (!ok && recover) {
+            for (int i = 0; i < 2 && !ok; i++) {
+                ok = probe_hello(700, &ms, &bytes, head);
+                probe_stage("resend", ok);
+            }
+            if (!ok) {
+                int st = helix_usb_control(USB_BM_REQUEST_TYPE_DIR_OUT | USB_BM_REQUEST_TYPE_TYPE_STANDARD | USB_BM_REQUEST_TYPE_RECIP_INTERFACE,
+                                           USB_B_REQUEST_SET_INTERFACE, 0, 0);
+                char nm[16];
+                snprintf(nm, sizeof(nm), "setif%d", st);
+                ok = probe_hello(900, &ms, &bytes, head);
+                probe_stage(nm, ok);
+            }
+            if (!ok) {
+                helix_usb_clear_endpoints();
+                ok = probe_hello(900, &ms, &bytes, head);
+                probe_stage("clearhalt", ok);
+            }
+            if (!ok) {
+                static const uint16_t dev[3] = {0x1001, 0x1002, 0x1080};
+                static const uint16_t host[3] = {0x03ef, 0x03f0, 0x03ed};
+                for (int c = 0; c < 3; c++) {
+                    for (int sq = 0; sq < 4; sq += 2) {
+                        uint8_t cl[16] = {0x08, 0x00, 0x00, 0x18, (uint8_t)dev[c], (uint8_t)(dev[c] >> 8), (uint8_t)host[c], (uint8_t)(host[c] >> 8),
+                                          0x00, (uint8_t)sq, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00};
+                        helix_usb_send(cl, sizeof(cl), 300);
+                        vTaskDelay(pdMS_TO_TICKS(50));
                     }
-                    break;
                 }
+                while (helix_usb_recv(buf, sizeof(buf), &n, 100) == 0) {
+                }
+                ok = probe_hello(1200, &ms, &bytes, head);
+                probe_stage("closeall", ok);
             }
         }
         if (ok) {
@@ -1312,8 +1371,8 @@ static int run_probe(bool boot)
     s_probe.open_rc = rc;
     s_probe.at_s = (uint32_t)(esp_timer_get_time() / 1000000);
     memcpy(s_probe.head, head, sizeof(s_probe.head));
-    ESP_LOGI(TAG, "editing probe%s: open %d, answered %s (%lu ms, %lu bytes), closed %s", boot ? " (start-up)" : "", rc, ok ? "yes" : "NO",
-             (unsigned long)ms, (unsigned long)bytes, closed ? "yes" : "no");
+    ESP_LOGI(TAG, "editing probe%s: open %d, answered %s (%lu ms, %lu bytes), closed %s, stages %s", boot ? " (start-up)" : "", rc, ok ? "yes" : "NO",
+             (unsigned long)ms, (unsigned long)bytes, closed ? "yes" : "no", s_probe.stages);
     s_probe_busy = false;
     return 0;
 }
@@ -1326,7 +1385,7 @@ static void probe_boot_task(void *arg)
     }
     vTaskDelay(pdMS_TO_TICKS(6000));
     for (int tries = 0; tries < 5; tries++) {
-        if (run_probe(true) == 0) {
+        if (run_probe(true, false) == 0) {
             break;
         }
         vTaskDelay(pdMS_TO_TICKS(10000));
@@ -1339,10 +1398,14 @@ static esp_err_t api_probe(httpd_req_t *req)
     if (!authorized(req)) {
         return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
     }
-    if (run_probe(false) != 0) {
+    char q[40], rec[4] = "0";
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        httpd_query_key_value(q, "recover", rec, sizeof(rec));
+    }
+    if (run_probe(false, rec[0] == '1') != 0) {
         return err_reply(req, "409 Conflict", "busy", "a client, a recording or another check has the pedal, or the pedal is not there");
     }
-    char out[360];
+    char out[440];
     int n = snprintf(out, sizeof(out), "{\"ok\":true,");
     n += probe_json(out + n, sizeof(out) - n, false);
     snprintf(out + n, sizeof(out) - n, "}");
