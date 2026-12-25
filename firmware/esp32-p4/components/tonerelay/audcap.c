@@ -110,6 +110,17 @@ static usb_transfer_t *s_in[NXFER];
 static usb_transfer_t *s_out[NXFER];
 static volatile int s_in_flight, s_out_flight;
 static volatile bool s_stop, s_gone;
+/* While no editing session is open the pedal's editing channel (interface 0, bulk IN 0x81) would be left unread for the whole recording.
+ * The pedal answers no editing handshake afterwards until it is replugged (seen on a real HX Stomp), so the recording reads and drops
+ * what the pedal sends there. */
+#define CTL_IFACE 0
+#define CTL_EP_IN 0x81
+#define CTL_MPS 512
+#define CTL_URBS 2
+static usb_transfer_t *s_ctl[CTL_URBS];
+static volatile int s_ctl_flight;
+static bool s_ctl_drain;               /* this recording drains interface 0 */
+static uint32_t s_ctl_bytes;           /* what it read and dropped */
 static int32_t *s_sig;                   /* the sweep, mono, right-justified 24-bit in a 32-bit word; NULL = silence */
 static uint32_t s_sig_frames;
 static double s_sig_db;                  /* level actually used */
@@ -385,6 +396,23 @@ static void mirror_out(void)
     }
 }
 
+static void ctl_cb(usb_transfer_t *x)
+{
+    s_ctl_flight--;
+    if (x->status == USB_TRANSFER_STATUS_COMPLETED) {
+        if (x->actual_num_bytes > 0) {
+            s_ctl_bytes += (uint32_t)x->actual_num_bytes;
+        }
+        if (!s_stop) {
+            x->num_bytes = CTL_MPS;
+            s_ctl_flight++;
+            if (usb_host_transfer_submit(x) != ESP_OK) {
+                s_ctl_flight--;
+            }
+        }
+    }
+}
+
 static void in_cb(usb_transfer_t *x)
 {
     s_in_flight--;
@@ -504,6 +532,10 @@ static void run_task(void *arg)
     s_client = NULL;
     s_stop = s_gone = false;
     s_user_stop = false;
+    s_ctl_flight = 0;
+    s_ctl_drain = false;
+    s_ctl_bytes = 0;
+    memset(s_ctl, 0, sizeof(s_ctl));
     s_sig = NULL;
     s_sig_muted = false;
     s_play_pos = 0;
@@ -525,7 +557,7 @@ static void run_task(void *arg)
     s_nch = 0;
     s_err[0] = 0;
     s_code = "";
-    bool claimed_rec = false, claimed_play = false;
+    bool claimed_rec = false, claimed_play = false, claimed_ctl = false;
     bool leaked = false;
 
     usb_host_client_config_t ccfg = {
@@ -590,6 +622,25 @@ static void run_task(void *arg)
             goto out;
         }
         claimed_play = true;
+    }
+    if (!helix_usb_claimed() && usb_host_interface_claim(s_client, s_dev, CTL_IFACE, 0) == ESP_OK) {
+        claimed_ctl = true;
+        s_ctl_drain = true;
+        for (int i = 0; i < CTL_URBS; i++) {
+            if (usb_host_transfer_alloc(CTL_MPS, 0, &s_ctl[i]) != ESP_OK) {
+                s_ctl[i] = NULL;
+                continue;
+            }
+            s_ctl[i]->device_handle = s_dev;
+            s_ctl[i]->bEndpointAddress = CTL_EP_IN;
+            s_ctl[i]->callback = ctl_cb;
+            s_ctl[i]->num_bytes = CTL_MPS;
+            s_ctl[i]->timeout_ms = 0;
+            s_ctl_flight++;
+            if (usb_host_transfer_submit(s_ctl[i]) != ESP_OK) {
+                s_ctl_flight--;
+            }
+        }
     }
     for (int i = 0; i < NXFER; i++) {
         s_in[i] = alloc_iso(s_rec.mps);
@@ -709,10 +760,14 @@ static void run_task(void *arg)
         usb_host_endpoint_halt(s_dev, s_play.ep);
         usb_host_endpoint_flush(s_dev, s_play.ep);
     }
-    for (int i = 0; i < 100 && (s_in_flight > 0 || s_out_flight > 0); i++) {
+    if (claimed_ctl) {
+        usb_host_endpoint_halt(s_dev, CTL_EP_IN);
+        usb_host_endpoint_flush(s_dev, CTL_EP_IN);
+    }
+    for (int i = 0; i < 100 && (s_in_flight > 0 || s_out_flight > 0 || s_ctl_flight > 0); i++) {
         usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
     }
-    if (s_in_flight > 0 || s_out_flight > 0) {
+    if (s_in_flight > 0 || s_out_flight > 0 || s_ctl_flight > 0) {
         leaked = true; /* freeing a transfer the host stack still owns crashes it: leave everything as it is */
         s_leaked = true;
         fail("restart_needed", "transfers did not come back after the recording: restart the box before the next test");
@@ -760,7 +815,17 @@ out:
                 s_out[i] = NULL;
             }
         }
+        for (int i = 0; i < CTL_URBS; i++) {
+            if (s_ctl[i]) {
+                usb_host_transfer_free(s_ctl[i]);
+                s_ctl[i] = NULL;
+            }
+        }
         if (s_dev) {
+            if (claimed_ctl) {
+                usb_host_endpoint_clear(s_dev, CTL_EP_IN); /* the pipe was halted to stop the reads: ready again for the editing session */
+                usb_host_interface_release(s_client, s_dev, CTL_IFACE);
+            }
             if (claimed_play) {
                 usb_host_interface_release(s_client, s_dev, s_play.iface);
             }
@@ -1180,10 +1245,10 @@ static esp_err_t api_status(httpd_req_t *req)
         uint32_t audio_ms = (uint32_t)(a->frames * 1000 / RATE);
         n += snprintf(b + n, 3072 - n,
                       ",\"quality\":{\"setup_ms\":%lu,\"stop_ms\":%lu,\"levels_ms\":%lu,\"audio_ms\":%lu,\"wall_ms\":%lu,\"missing_ms\":%ld,\"dropouts\":%lu,\"longest_dropout_us\":%lu,"
-                      "\"editing_session_open\":%s},\"levels\":[",
+                      "\"editing_session_open\":%s,\"edit_channel_read\":%s,\"edit_channel_bytes\":%lu},\"levels\":[",
                       (unsigned long)s_setup_ms, (unsigned long)s_stop_ms, (unsigned long)s_levels_ms,
                       (unsigned long)audio_ms, (unsigned long)s_wall_ms, (long)s_wall_ms - (long)audio_ms, (unsigned long)a->gap_events,
-                      (unsigned long)a->max_gap_run * 125UL, s_edit_open ? "true" : "false");
+                      (unsigned long)a->max_gap_run * 125UL, s_edit_open ? "true" : "false", s_ctl_drain ? "true" : "false", (unsigned long)s_ctl_bytes);
         for (uint32_t c = 0; c < s_nch; c++) {
             char pk[16], rm[16];
             fmt_db(pk, sizeof(pk), s_lv[c].peak_db);
