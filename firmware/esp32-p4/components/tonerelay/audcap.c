@@ -120,6 +120,7 @@ static volatile bool s_stop, s_gone;
 static usb_transfer_t *s_ctl[CTL_URBS];
 static volatile int s_ctl_flight;
 static bool s_ctl_drain;               /* this recording drains interface 0 */
+static bool s_ctl_enabled = true;      /* diagnostic switch: record?drain=0 leaves the editing channel unread, as the first builds did */
 static uint32_t s_ctl_bytes;           /* what it read and dropped */
 static int32_t *s_sig;                   /* the sweep, mono, right-justified 24-bit in a 32-bit word; NULL = silence */
 static uint32_t s_sig_frames;
@@ -623,7 +624,7 @@ static void run_task(void *arg)
         }
         claimed_play = true;
     }
-    if (!helix_usb_claimed() && usb_host_interface_claim(s_client, s_dev, CTL_IFACE, 0) == ESP_OK) {
+    if (s_ctl_enabled && !helix_usb_claimed() && usb_host_interface_claim(s_client, s_dev, CTL_IFACE, 0) == ESP_OK) {
         claimed_ctl = true;
         s_ctl_drain = true;
         for (int i = 0; i < CTL_URBS; i++) {
@@ -1202,6 +1203,7 @@ static esp_err_t api_record(httpd_req_t *req)
     if (s_state == ST_RUNNING) {
         return err_reply(req, "409 Conflict", "busy", "a recording is running"); /* its signal settings stay as they are */
     }
+    s_ctl_enabled = query_int(req, "drain", 1) != 0; /* diagnostic: drain=0 reproduces the stuck editing channel */
     s_sig_on = sweep;
     s_sig_db = db > SIG_MAX_DB ? SIG_MAX_DB : db;
     const char *code, *msg;
@@ -1386,6 +1388,28 @@ static esp_err_t api_stop(httpd_req_t *req)
     return reply(req, "200 OK", "{\"ok\":true}");
 }
 
+/* Software "replug": switches the box's USB port power off and on, so that the pedal enumerates again. For a pedal whose editing channel
+ * does not answer. Refused while a recording runs or an editing session is open (both would be cut). The pedal's presets are not touched. */
+static esp_err_t api_usb_reset(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
+    }
+    if (s_state == ST_RUNNING || helix_usb_claimed()) {
+        return err_reply(req, "409 Conflict", "busy", "a recording runs or an editing session is open");
+    }
+    if (s_leaked) {
+        return err_reply(req, "409 Conflict", "restart_needed", "restart the Box first");
+    }
+    esp_err_t e1 = usb_host_lib_set_root_port_power(false);
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    esp_err_t e2 = usb_host_lib_set_root_port_power(true);
+    char out[120];
+    snprintf(out, sizeof(out), "{\"ok\":%s,\"off\":\"%s\",\"on\":\"%s\"}", e1 == ESP_OK && e2 == ESP_OK ? "true" : "false",
+             esp_err_to_name(e1), esp_err_to_name(e2));
+    return reply(req, e1 == ESP_OK && e2 == ESP_OK ? "200 OK" : "500 Internal Server Error", out);
+}
+
 void tonerelay_audcap_register(void *handle)
 {
     httpd_handle_t srv = handle;
@@ -1399,6 +1423,8 @@ void tonerelay_audcap_register(void *handle)
     httpd_register_uri_handler(srv, &discard);
     const httpd_uri_t astop = {.uri = "/api/audio/stop", .method = HTTP_POST, .handler = api_stop};
     httpd_register_uri_handler(srv, &astop);
+    const httpd_uri_t ureset = {.uri = "/api/audio/usb_reset", .method = HTTP_POST, .handler = api_usb_reset};
+    httpd_register_uri_handler(srv, &ureset);
     ESP_LOGW(TAG, "audio capture: /api/audio/* is available (nothing runs until a record request)");
 #if CONFIG_TONERELAY_AUDIO_TEST
     const httpd_uri_t start = {.uri = "/api/audiotest/start", .method = HTTP_POST, .handler = start_api};
