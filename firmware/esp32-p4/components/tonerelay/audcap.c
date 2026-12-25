@@ -962,6 +962,7 @@ static esp_err_t blast_api(httpd_req_t *req)
     heap_caps_free(buf);
     return e;
 }
+#endif
 
 #if CONFIG_TONERELAY_AUDIO_TEST
 static esp_err_t status_api(httpd_req_t *req)
