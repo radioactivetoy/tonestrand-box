@@ -87,6 +87,40 @@ int main(void)
         assert(memcmp(live, whole, sizeof(live)) == 0);
         free(buf);
     }
+    {   /* the single-pass levels equal the sample-by-sample reference exactly, for every alignment */
+        enum { N4 = 3000, NCH4 = 8 };
+        uint8_t *buf = malloc((size_t)N4 * NCH4 * 4);
+        assert(buf);
+        uint32_t x = 12345;
+        for (size_t k = 0; k < (size_t)N4 * NCH4 * 4; k++) {
+            x = x * 1664525u + 1013904223u;
+            buf[k] = (uint8_t)(x >> 24);
+        }
+        for (int ai = 0; ai < 3; ai++) {
+            audcap_align_t al = ai == 0 ? AUDCAP_ALIGN_LEFT : ai == 1 ? AUDCAP_ALIGN_RIGHT : AUDCAP_ALIGN_MIXED;
+            audcap_level_t lv[NCH4];
+            audcap_levels(buf, N4, NCH4, al, lv);
+            for (uint32_t ch = 0; ch < NCH4; ch++) {
+                double peak = 0, sum = 0;
+                uint32_t clip = 0;
+                for (uint32_t i = 0; i < N4; i++) {
+                    double v = (double)audcap_sample(buf, NCH4, i, ch, al) / 2147483648.0;
+                    double m = v < 0 ? -v : v;
+                    if (m > peak) {
+                        peak = m;
+                    }
+                    if (m >= 0.999) {
+                        clip++;
+                    }
+                    sum += v * v;
+                }
+                assert(lv[ch].peak_db == 20.0 * log10(peak));
+                assert(lv[ch].rms_db == 20.0 * log10(sqrt(sum / N4)));
+                assert(lv[ch].clipped == clip);
+            }
+        }
+        free(buf);
+    }
     uint8_t quiet[32 * 4] = {0};
     assert(audcap_detect_align(quiet, 4, 8, NULL, NULL) == AUDCAP_ALIGN_UNKNOWN);
     uint8_t mixed[8] = {1, 2, 3, 0x55, 0, 0, 0, 0};

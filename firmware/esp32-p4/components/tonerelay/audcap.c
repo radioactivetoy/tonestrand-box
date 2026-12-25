@@ -91,6 +91,7 @@ static audcap_align_t s_align;
 static uint32_t s_align_low, s_align_top;
 static audcap_level_t s_lv[NCH_MAX];
 static uint32_t s_nch;
+static volatile bool s_probe_busy; /* the editing-channel probe has the pedal (see run_probe) */
 
 static uint32_t s_wall_ms;
 static uint32_t s_setup_ms, s_stop_ms, s_levels_ms; /* timing of the phases around the recording (status quality) */
@@ -1200,8 +1201,9 @@ static esp_err_t api_record(httpd_req_t *req)
     if (sweep && secs < SIG_MIN_SECONDS) {
         return err_reply(req, "400 Bad Request", "bad_request", "a sweep needs seconds of at least 6");
     }
-    if (s_state == ST_RUNNING) {
-        return err_reply(req, "409 Conflict", "busy", "a recording is running"); /* its signal settings stay as they are */
+    if (s_state == ST_RUNNING || s_probe_busy) {
+        return err_reply(req, "409 Conflict", "busy", s_probe_busy ? "the editing channel is being checked, try again in a few seconds"
+                                                                : "a recording is running"); /* its signal settings stay as they are */
     }
     s_ctl_enabled = query_int(req, "drain", 1) != 0; /* diagnostic: drain=0 reproduces the stuck editing channel */
     s_sig_on = sweep;
@@ -1222,6 +1224,131 @@ static esp_err_t api_record(httpd_req_t *req)
     return reply(req, "200 OK", out);
 }
 
+/* ---- editing-channel probe -------------------------------------------------------------------------------------------------------
+ * One opening handshake on the editing channel, the same bytes ToneStrand sends first (core/src/session/transport.rs open_service: a HELLO
+ * on the control channel, flag 0x28), then ToneStrand's closing message, then the interface is released again. It shows whether the pedal's
+ * editing channel answers at all, without a client. It writes nothing to the pedal. It never runs while a client or a recording has the
+ * pedal; a client that connects during the second or so it takes is refused with "box_session_open" and the app asks again. */
+static struct {
+    uint32_t runs, answered;
+    bool have, answered_last, closed_last, boot_last;
+    uint32_t ms, bytes, at_s;
+    int open_rc;
+    char head[49];
+} s_probe;
+
+static int probe_json(char *out, size_t cap, bool leading_comma)
+{
+    int n = snprintf(out, cap, "%s\"editing_probe\":{\"runs\":%lu,\"answered\":%lu", leading_comma ? "," : "", (unsigned long)s_probe.runs,
+                     (unsigned long)s_probe.answered);
+    if (s_probe.have) {
+        n += snprintf(out + n, cap - n,
+                      ",\"last\":{\"answered\":%s,\"ms\":%lu,\"bytes\":%lu,\"head\":\"%s\",\"open\":%d,\"closed\":%s,\"boot\":%s,\"at_s\":%lu}}",
+                      s_probe.answered_last ? "true" : "false", (unsigned long)s_probe.ms, (unsigned long)s_probe.bytes, s_probe.head,
+                      s_probe.open_rc, s_probe.closed_last ? "true" : "false", s_probe.boot_last ? "true" : "false", (unsigned long)s_probe.at_s);
+    } else {
+        n += snprintf(out + n, cap - n, ",\"last\":null}");
+    }
+    return n;
+}
+
+static int run_probe(bool boot)
+{
+    if (s_probe_busy || s_state == ST_RUNNING || helix_usb_claimed() || !helix_usb_present()) {
+        return -1;
+    }
+    s_probe_busy = true;
+    uint16_t pid = 0;
+    int rc = helix_usb_open(&pid);
+    bool ok = false, closed = false;
+    uint32_t ms = 0, bytes = 0;
+    char head[49] = "";
+    if (rc == 0) {
+        /* frame: u24 length 12, flags 0x28, to 0x1001, from 0x03ef; channel header seq 0, type HELLO, field 0x21000100; tail 00 10 00 00 */
+        static const uint8_t hello[20] = {0x0c, 0x00, 0x00, 0x28, 0x01, 0x10, 0xef, 0x03, 0x00, 0x00, 0x00, 0x02,
+                                          0x00, 0x01, 0x00, 0x21, 0x00, 0x10, 0x00, 0x00};
+        /* ToneStrand's close_service after a handshake (sequence 2, type HELLO, nothing acknowledged): length 8, flags 0x18 */
+        static const uint8_t bye[16] = {0x08, 0x00, 0x00, 0x18, 0x01, 0x10, 0xef, 0x03, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00};
+        uint8_t buf[512];
+        size_t n = 0;
+        int64_t t0 = esp_timer_get_time();
+        if (helix_usb_send(hello, sizeof(hello), 500) == 0) {
+            int64_t end = t0 + 1500000;
+            while (esp_timer_get_time() < end) {
+                int left = (int)((end - esp_timer_get_time()) / 1000);
+                if (left < 1) {
+                    break;
+                }
+                if (helix_usb_recv(buf, sizeof(buf), &n, (uint32_t)left) == 0 && n > 0) {
+                    ok = true;
+                    ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+                    bytes = (uint32_t)n;
+                    for (size_t i = 0; i < n && i < 24; i++) {
+                        snprintf(head + i * 2, 3, "%02x", buf[i]);
+                    }
+                    break;
+                }
+            }
+        }
+        if (ok) {
+            while (helix_usb_recv(buf, sizeof(buf), &n, 100) == 0) { /* anything else it sent first */
+            }
+            if (helix_usb_send(bye, sizeof(bye), 500) == 0 && helix_usb_recv(buf, sizeof(buf), &n, 500) == 0 && n > 0) {
+                closed = true;
+            }
+        }
+        helix_usb_close();
+    }
+    s_probe.runs++;
+    if (ok) {
+        s_probe.answered++;
+    }
+    s_probe.have = true;
+    s_probe.answered_last = ok;
+    s_probe.closed_last = closed;
+    s_probe.boot_last = boot;
+    s_probe.ms = ms;
+    s_probe.bytes = bytes;
+    s_probe.open_rc = rc;
+    s_probe.at_s = (uint32_t)(esp_timer_get_time() / 1000000);
+    memcpy(s_probe.head, head, sizeof(s_probe.head));
+    ESP_LOGI(TAG, "editing probe%s: open %d, answered %s (%lu ms, %lu bytes), closed %s", boot ? " (start-up)" : "", rc, ok ? "yes" : "NO",
+             (unsigned long)ms, (unsigned long)bytes, closed ? "yes" : "no");
+    s_probe_busy = false;
+    return 0;
+}
+
+static void probe_boot_task(void *arg)
+{
+    (void)arg;
+    for (int i = 0; i < 120 && !helix_usb_present(); i++) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+    vTaskDelay(pdMS_TO_TICKS(6000));
+    for (int tries = 0; tries < 5; tries++) {
+        if (run_probe(true) == 0) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10000));
+    }
+    vTaskDelete(NULL);
+}
+
+static esp_err_t api_probe(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
+    }
+    if (run_probe(false) != 0) {
+        return err_reply(req, "409 Conflict", "busy", "a client, a recording or another check has the pedal, or the pedal is not there");
+    }
+    char out[360];
+    int n = snprintf(out, sizeof(out), "{\"ok\":true,");
+    n += probe_json(out + n, sizeof(out) - n, false);
+    snprintf(out + n, sizeof(out) - n, "}");
+    return reply(req, "200 OK", out);
+}
+
 static esp_err_t api_status(httpd_req_t *req)
 {
     if (!authorized(req)) {
@@ -1233,19 +1360,19 @@ static esp_err_t api_status(httpd_req_t *req)
     if (st == ST_DONE && !s_store.data) {
         state = "idle";
     }
-    char *b = malloc(3072);
+    char *b = malloc(3584);
     if (!b) {
         return err_reply(req, "500 Internal Server Error", "no_memory", "out of memory");
     }
     uint32_t frames = (st == ST_RUNNING) ? (uint32_t)s_stats.frames : s_store.data ? s_store.frames : 0;
-    int n = snprintf(b, 3072,
+    int n = snprintf(b, 3584,
                      "{\"ok\":true,\"version\":1,\"state\":\"%s\",\"id\":%lu,\"seconds\":%lu,\"rate\":%d,\"format\":\"s24le\","
                      "\"frames\":%lu,\"pairs\":[\"12\",\"34\",\"56\",\"78\"]",
                      state, (unsigned long)s_id, (unsigned long)s_seconds, RATE, (unsigned long)frames);
     if ((st == ST_DONE || st == ST_ERROR) && s_ran && s_store.data && s_store.frames > 0) {
         const audcap_stats_t *a = &s_stats;
         uint32_t audio_ms = (uint32_t)(a->frames * 1000 / RATE);
-        n += snprintf(b + n, 3072 - n,
+        n += snprintf(b + n, 3584 - n,
                       ",\"quality\":{\"setup_ms\":%lu,\"stop_ms\":%lu,\"levels_ms\":%lu,\"audio_ms\":%lu,\"wall_ms\":%lu,\"missing_ms\":%ld,\"dropouts\":%lu,\"longest_dropout_us\":%lu,"
                       "\"editing_session_open\":%s,\"edit_channel_read\":%s,\"edit_channel_bytes\":%lu},\"levels\":[",
                       (unsigned long)s_setup_ms, (unsigned long)s_stop_ms, (unsigned long)s_levels_ms,
@@ -1255,26 +1382,27 @@ static esp_err_t api_status(httpd_req_t *req)
             char pk[16], rm[16];
             fmt_db(pk, sizeof(pk), s_lv[c].peak_db);
             fmt_db(rm, sizeof(rm), s_lv[c].rms_db);
-            n += snprintf(b + n, 3072 - n, "%s{\"channel\":%lu,\"peak_db\":%s,\"rms_db\":%s,\"clipped\":%lu}", c ? "," : "",
+            n += snprintf(b + n, 3584 - n, "%s{\"channel\":%lu,\"peak_db\":%s,\"rms_db\":%s,\"clipped\":%lu}", c ? "," : "",
                           (unsigned long)(c + 1), pk, rm, (unsigned long)s_lv[c].clipped);
         }
-        n += snprintf(b + n, 3072 - n, "]");
+        n += snprintf(b + n, 3584 - n, "]");
     }
     {
         char lvs[16];
         fmt_db(lvs, sizeof(lvs), s_sig_db);
         if (s_sig_on) {
-            n += snprintf(b + n, 3072 - n, ",\"signal\":{\"kind\":\"sweep\",\"level_db\":%s,\"played\":%s,\"muted\":%s}", lvs,
+            n += snprintf(b + n, 3584 - n, ",\"signal\":{\"kind\":\"sweep\",\"level_db\":%s,\"played\":%s,\"muted\":%s}", lvs,
                           s_play_pos > (uint32_t)SIG_LEAD_S * RATE ? "true" : "false", s_sig_muted ? "true" : "false");
         } else {
-            n += snprintf(b + n, 3072 - n, ",\"signal\":{\"kind\":\"none\",\"played\":false}");
+            n += snprintf(b + n, 3584 - n, ",\"signal\":{\"kind\":\"none\",\"played\":false}");
         }
     }
-    n += wifi_json(b + n, 3072 - n);
+    n += wifi_json(b + n, 3584 - n);
+    n += probe_json(b + n, 3584 - n, true);
     if (st == ST_ERROR || partial_error) {
-        n += snprintf(b + n, 3072 - n, ",\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}", s_code[0] ? s_code : "usb_failed", s_err);
+        n += snprintf(b + n, 3584 - n, ",\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}", s_code[0] ? s_code : "usb_failed", s_err);
     } else {
-        n += snprintf(b + n, 3072 - n, ",\"error\":null}");
+        n += snprintf(b + n, 3584 - n, ",\"error\":null}");
     }
     esp_err_t e = reply(req, "200 OK", b);
     free(b);
@@ -1465,6 +1593,9 @@ void tonerelay_audcap_register(void *handle)
     httpd_register_uri_handler(srv, &astop);
     const httpd_uri_t ureset = {.uri = "/api/audio/usb_reset", .method = HTTP_POST, .handler = api_usb_reset};
     httpd_register_uri_handler(srv, &ureset);
+    const httpd_uri_t probe = {.uri = "/api/audio/probe", .method = HTTP_POST, .handler = api_probe};
+    httpd_register_uri_handler(srv, &probe);
+    xTaskCreate(probe_boot_task, "audprobe", 4096, NULL, 3, NULL); /* one check of the editing channel a few seconds after start-up */
     ESP_LOGW(TAG, "audio capture: /api/audio/* is available (nothing runs until a record request)");
 #if CONFIG_TONERELAY_AUDIO_TEST
     const httpd_uri_t start = {.uri = "/api/audiotest/start", .method = HTTP_POST, .handler = start_api};
