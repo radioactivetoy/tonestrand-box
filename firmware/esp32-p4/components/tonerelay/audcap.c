@@ -1244,7 +1244,7 @@ static int probe_json(char *out, size_t cap, bool leading_comma)
                      (unsigned long)s_probe.answered);
     if (s_probe.have) {
         n += snprintf(out + n, cap - n,
-                      ",\"last\":{\"answered\":%s,\"ms\":%lu,\"bytes\":%lu,\"head\":\"%s\",\"open\":%d,\"closed\":%s,\"boot\":%s,\"at_s\":%lu}}",
+                      ",\"last\":{\"answered\":%s,\"ms\":%lu,\"bytes\":%lu,\"head\":\"%s\",\"open\":%d,\"closed\":%s,\"boot\":%s,\"at_s\":%lu,\"stages\":\"%s\"}}",
                       s_probe.answered_last ? "true" : "false", (unsigned long)s_probe.ms, (unsigned long)s_probe.bytes, s_probe.head,
                       s_probe.open_rc, s_probe.closed_last ? "true" : "false", s_probe.boot_last ? "true" : "false", (unsigned long)s_probe.at_s, s_probe.stages);
     } else {
