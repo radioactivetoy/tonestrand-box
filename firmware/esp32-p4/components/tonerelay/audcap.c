@@ -1298,7 +1298,10 @@ static esp_err_t api_chunk(httpd_req_t *req)
     }
     __sync_synchronize();
     uint32_t avail = s_store.frames; /* data below this count is final */
-    audcap_align_t align = live ? AUDCAP_ALIGN_RIGHT : s_align; /* the pedal sends right-justified; checked when the recording ends */
+    /* The HX Stomp's 24 bits are in the TOP three bytes of each 4-byte slot (the lowest byte holds other bits, so the end-of-clip check
+     * reports "mixed"). audcap_sample() takes the top bytes for everything but RIGHT, so a live piece uses LEFT and is byte for byte the
+     * same as the same frames fetched after the end; only a pedal that really sent right-justified data (never seen) changes the whole clip. */
+    audcap_align_t align = live ? AUDCAP_ALIGN_LEFT : s_align;
     if (live && (offset < 0 || frames < 1 || (int64_t)offset + frames > (int64_t)avail)) {
         if (offset >= 0 && frames >= 1) {
             return err_reply(req, "409 Conflict", "not_yet", "those frames are not recorded yet; ask again shortly");

@@ -67,6 +67,26 @@ int main(void)
         }
         free(buf);
     }
+    {   /* real HX Stomp data: 24 bits in the top three bytes, other bits in the lowest byte -> "mixed"; a live piece (LEFT) must be
+         * byte for byte the same as the whole-clip piece (MIXED) */
+        enum { N3 = 2000, NCH3 = 8 };
+        uint8_t *buf = calloc((size_t)N3 * NCH3, 4);
+        assert(buf);
+        for (uint32_t i = 0; i < N3; i++) {
+            for (uint32_t c = 0; c < NCH3; c++) {
+                int32_t v = (int32_t)(8000000.0 * sin(0.05 * i + c)) * 256 + (int32_t)((i * 37 + c * 11) & 0xFF);
+                uint8_t *p = buf + ((size_t)i * NCH3 + c) * 4;
+                p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+            }
+        }
+        audcap_align_t a = audcap_detect_align(buf, N3, NCH3, NULL, NULL);
+        assert(a == AUDCAP_ALIGN_MIXED);
+        uint8_t live[6 * 500], whole[6 * 500];
+        audcap_pair_chunk24(live, buf, 100, 500, NCH3, 4, AUDCAP_ALIGN_LEFT);
+        audcap_pair_chunk24(whole, buf, 100, 500, NCH3, 4, a);
+        assert(memcmp(live, whole, sizeof(live)) == 0);
+        free(buf);
+    }
     uint8_t quiet[32 * 4] = {0};
     assert(audcap_detect_align(quiet, 4, 8, NULL, NULL) == AUDCAP_ALIGN_UNKNOWN);
     uint8_t mixed[8] = {1, 2, 3, 0x55, 0, 0, 0, 0};
