@@ -1388,8 +1388,11 @@ static esp_err_t api_stop(httpd_req_t *req)
     return reply(req, "200 OK", "{\"ok\":true}");
 }
 
-/* Software "replug": switches the box's USB port power off and on, so that the pedal enumerates again. For a pedal whose editing channel
- * does not answer. Refused while a recording runs or an editing session is open (both would be cut). The pedal's presets are not touched. */
+/* Software "replug" for a pedal whose editing channel does not answer. Refused while a recording runs or an editing session is open (both
+ * would be cut). The pedal's presets are not touched.
+ *   mode=power  (default) switches the box's USB port power off for `ms` (200 to 15000, default 1500) and on again: the pedal enumerates again
+ *   mode=config sends SET_CONFIGURATION 1 to the pedal: its interfaces and endpoints restart without a power cut
+ *   mode=both   config first, then power */
 static esp_err_t api_usb_reset(httpd_req_t *req)
 {
     if (!authorized(req)) {
@@ -1401,13 +1404,47 @@ static esp_err_t api_usb_reset(httpd_req_t *req)
     if (s_leaked) {
         return err_reply(req, "409 Conflict", "restart_needed", "restart the Box first");
     }
-    esp_err_t e1 = usb_host_lib_set_root_port_power(false);
-    vTaskDelay(pdMS_TO_TICKS(1500));
-    esp_err_t e2 = usb_host_lib_set_root_port_power(true);
-    char out[120];
-    snprintf(out, sizeof(out), "{\"ok\":%s,\"off\":\"%s\",\"on\":\"%s\"}", e1 == ESP_OK && e2 == ESP_OK ? "true" : "false",
-             esp_err_to_name(e1), esp_err_to_name(e2));
-    return reply(req, e1 == ESP_OK && e2 == ESP_OK ? "200 OK" : "500 Internal Server Error", out);
+    char q[64], mode[8] = "power";
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        httpd_query_key_value(q, "mode", mode, sizeof(mode));
+    }
+    int ms = query_int(req, "ms", 1500);
+    ms = ms < 200 ? 200 : ms > 15000 ? 15000 : ms;
+    bool do_cfg = strcmp(mode, "config") == 0 || strcmp(mode, "both") == 0;
+    bool do_pow = strcmp(mode, "power") == 0 || strcmp(mode, "both") == 0;
+    int cfg_st = -9;
+    esp_err_t e1 = ESP_OK, e2 = ESP_OK;
+    if (do_cfg) {
+        usb_host_client_config_t ccfg = {
+            .is_synchronous = false,
+            .max_num_event_msg = 5,
+            .async = {.client_event_callback = client_event, .callback_arg = NULL},
+        };
+        if (usb_host_client_register(&ccfg, &s_client) == ESP_OK) {
+            s_dev = open_pedal();
+            if (s_dev) {
+                cfg_st = ctrl_req(USB_BM_REQUEST_TYPE_DIR_OUT | USB_BM_REQUEST_TYPE_TYPE_STANDARD | USB_BM_REQUEST_TYPE_RECIP_DEVICE,
+                                  USB_B_REQUEST_SET_CONFIGURATION, 1, 0, NULL, 0);
+                usb_host_device_close(s_client, s_dev);
+                s_dev = NULL;
+            }
+            for (int i = 0; i < 20; i++) {
+                usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
+            }
+            usb_host_client_deregister(s_client);
+            s_client = NULL;
+        }
+    }
+    if (do_pow) {
+        e1 = usb_host_lib_set_root_port_power(false);
+        vTaskDelay(pdMS_TO_TICKS(ms));
+        e2 = usb_host_lib_set_root_port_power(true);
+    }
+    bool ok = (!do_cfg || cfg_st == USB_TRANSFER_STATUS_COMPLETED) && e1 == ESP_OK && e2 == ESP_OK;
+    char out[200];
+    snprintf(out, sizeof(out), "{\"ok\":%s,\"mode\":\"%s\",\"ms\":%d,\"config_status\":%d,\"off\":\"%s\",\"on\":\"%s\"}", ok ? "true" : "false", mode, ms,
+             cfg_st, esp_err_to_name(e1), esp_err_to_name(e2));
+    return reply(req, ok ? "200 OK" : "500 Internal Server Error", out);
 }
 
 void tonerelay_audcap_register(void *handle)
