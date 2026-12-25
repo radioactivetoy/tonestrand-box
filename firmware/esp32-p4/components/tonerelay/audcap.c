@@ -93,6 +93,8 @@ static audcap_level_t s_lv[NCH_MAX];
 static uint32_t s_nch;
 
 static uint32_t s_wall_ms;
+static uint32_t s_setup_ms, s_stop_ms, s_levels_ms; /* timing of the phases around the recording (status quality) */
+static int64_t s_task_t0_us, s_loop_end_us;
 static uint32_t s_cb_count, s_xfer_fail, s_submit_fail, s_max_cb_gap_us, s_out_bad;
 static int64_t s_last_cb_us;
 static int s_min_in_flight;
@@ -495,6 +497,7 @@ static void fail(const char *code, const char *msg)
 static void run_task(void *arg)
 {
     (void)arg;
+    s_task_t0_us = esp_timer_get_time();
     memset(s_in, 0, sizeof(s_in));
     memset(s_out, 0, sizeof(s_out));
     s_dev = NULL;
@@ -642,6 +645,7 @@ static void run_task(void *arg)
     }
 
     int64_t t0 = esp_timer_get_time();
+    s_setup_ms = (uint32_t)((t0 - s_task_t0_us) / 1000);
     for (int i = 0; i < NXFER; i++) {
         s_in_flight++;
         if (usb_host_transfer_submit(s_in[i]) != ESP_OK) {
@@ -681,7 +685,8 @@ static void run_task(void *arg)
             break;
         }
     }
-    s_wall_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    s_loop_end_us = esp_timer_get_time();
+    s_wall_ms = (uint32_t)((s_loop_end_us - t0) / 1000);
     if (s_user_stop && !why) {
         why_code = "stopped";
         why = "stopped by the app";
@@ -720,10 +725,13 @@ static void run_task(void *arg)
         }
     }
 
+    int64_t t_lv = esp_timer_get_time();
+    s_stop_ms = (uint32_t)((t_lv - s_loop_end_us) / 1000);
     if (s_store.frames > 0) {
         s_align = audcap_detect_align(s_store.data, s_store.frames, s_rec.nch, &s_align_low, &s_align_top);
         audcap_levels(s_store.data, s_store.frames, s_nch, s_align, s_lv);
     }
+    s_levels_ms = (uint32_t)((esp_timer_get_time() - t_lv) / 1000);
     if (why) {
         s_code = why_code;
         set_err(why);
@@ -1171,8 +1179,9 @@ static esp_err_t api_status(httpd_req_t *req)
         const audcap_stats_t *a = &s_stats;
         uint32_t audio_ms = (uint32_t)(a->frames * 1000 / RATE);
         n += snprintf(b + n, 3072 - n,
-                      ",\"quality\":{\"audio_ms\":%lu,\"wall_ms\":%lu,\"missing_ms\":%ld,\"dropouts\":%lu,\"longest_dropout_us\":%lu,"
+                      ",\"quality\":{\"setup_ms\":%lu,\"stop_ms\":%lu,\"levels_ms\":%lu,\"audio_ms\":%lu,\"wall_ms\":%lu,\"missing_ms\":%ld,\"dropouts\":%lu,\"longest_dropout_us\":%lu,"
                       "\"editing_session_open\":%s},\"levels\":[",
+                      (unsigned long)s_setup_ms, (unsigned long)s_stop_ms, (unsigned long)s_levels_ms,
                       (unsigned long)audio_ms, (unsigned long)s_wall_ms, (long)s_wall_ms - (long)audio_ms, (unsigned long)a->gap_events,
                       (unsigned long)a->max_gap_run * 125UL, s_edit_open ? "true" : "false");
         for (uint32_t c = 0; c < s_nch; c++) {
