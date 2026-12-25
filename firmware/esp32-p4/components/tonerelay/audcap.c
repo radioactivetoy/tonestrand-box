@@ -865,9 +865,9 @@ static int wifi_json(char *out, size_t cap)
     tonerelay_wifi_diag(&cnt, &reason, &ago);
     int chan = 0, rssi = tonerelay_wifi_rssi(&chan);
     return snprintf(out, cap,
-                    ",\"wifi\":{\"disconnects\":%lu,\"last_reason\":%d,\"last_s_ago\":%lu,\"rssi\":%d,\"channel\":%d},"
+                    ",\"wifi\":{\"disconnects\":%lu,\"last_reason\":%d,\"last_s_ago\":%lu,\"rssi\":%d,\"channel\":%d,\"ps\":%d},"
                     "\"heap\":{\"internal_free\":%lu,\"internal_min\":%lu,\"uptime_s\":%lu}",
-                    (unsigned long)cnt, reason, (unsigned long)ago, rssi, chan,
+                    (unsigned long)cnt, reason, (unsigned long)ago, rssi, chan, tonerelay_wifi_ps(),
                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                     (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                     (unsigned long)(esp_timer_get_time() / 1000000));

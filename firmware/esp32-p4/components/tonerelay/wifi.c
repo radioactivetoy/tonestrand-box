@@ -555,6 +555,11 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
             esp_timer_stop(s_sta_retry_timer);
         }
         ESP_LOGI(TAG, "STA ip=%s", s_sta_ip);
+        /* The power-save mode is set again now that the link is up: the radio chip may have applied its own default when it joined */
+        esp_err_t ps_err = esp_wifi_set_ps(WIFI_PS_NONE);
+        wifi_ps_type_t ps_now = WIFI_PS_MAX_MODEM;
+        esp_wifi_get_ps(&ps_now);
+        ESP_LOGI(TAG, "Wi-Fi power save after join: set %s, now mode %d (0 none, 1 min modem, 2 max modem)", esp_err_to_name(ps_err), (int)ps_now);
         if (s_direct) {
             /* The button was pressed while a join was under way: direct mode wins, let go again. */
             s_leaving = true;
@@ -925,4 +930,11 @@ int tonerelay_wifi_rssi(int *channel)
         return rec.rssi;
     }
     return 0;
+}
+
+/* The radio's power-save mode as the chip reports it (0 none, 1 min modem, 2 max modem), or -1. */
+int tonerelay_wifi_ps(void)
+{
+    wifi_ps_type_t t;
+    return esp_wifi_get_ps(&t) == ESP_OK ? (int)t : -1;
 }
