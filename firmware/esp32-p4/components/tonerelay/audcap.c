@@ -1388,6 +1388,7 @@ static void probe_boot_task(void *arg)
     vTaskDelete(NULL);
 }
 
+#if CONFIG_TONERELAY_AUDIO_TEST
 /* Diagnostic: restarts the Box (esp_restart, like a power-on reset of the chip but not of the pedal's 5 V), so a test can restart it without a serial
  * line or an install. Refused while a recording runs. */
 static void restart_task(void *arg)
@@ -1410,15 +1411,21 @@ static esp_err_t api_restart(httpd_req_t *req)
     return e;
 }
 
+#endif
+
 static esp_err_t api_probe(httpd_req_t *req)
 {
     if (!authorized(req)) {
         return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
     }
     char q[40], rec[4] = "0";
+#if CONFIG_TONERELAY_AUDIO_TEST /* the recovery steps are for the bench: a release only checks */
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
         httpd_query_key_value(q, "recover", rec, sizeof(rec));
     }
+#else
+    (void)q;
+#endif
     if (run_probe(false, rec[0] == '1') != 0) {
         return err_reply(req, "409 Conflict", "busy", "a client, a recording or another check has the pedal, or the pedal is not there");
     }
@@ -1599,6 +1606,7 @@ static esp_err_t api_stop(httpd_req_t *req)
     return reply(req, "200 OK", "{\"ok\":true}");
 }
 
+#if CONFIG_TONERELAY_AUDIO_TEST
 /* Software "replug" for a pedal whose editing channel does not answer. Refused while a recording runs or an editing session is open (both
  * would be cut). The pedal's presets are not touched.
  *   mode=power  (default) switches the box's USB port power off for `ms` (200 to 15000, default 1500) and on again: the pedal enumerates again
@@ -1658,6 +1666,8 @@ static esp_err_t api_usb_reset(httpd_req_t *req)
     return reply(req, ok ? "200 OK" : "500 Internal Server Error", out);
 }
 
+#endif
+
 void tonerelay_audcap_register(void *handle)
 {
     httpd_handle_t srv = handle;
@@ -1671,8 +1681,10 @@ void tonerelay_audcap_register(void *handle)
     httpd_register_uri_handler(srv, &discard);
     const httpd_uri_t astop = {.uri = "/api/audio/stop", .method = HTTP_POST, .handler = api_stop};
     httpd_register_uri_handler(srv, &astop);
+#if CONFIG_TONERELAY_AUDIO_TEST
     const httpd_uri_t ureset = {.uri = "/api/audio/usb_reset", .method = HTTP_POST, .handler = api_usb_reset};
     httpd_register_uri_handler(srv, &ureset);
+#endif
     const httpd_uri_t probe = {.uri = "/api/audio/probe", .method = HTTP_POST, .handler = api_probe};
     httpd_register_uri_handler(srv, &probe);
     const httpd_uri_t rst = {.uri = "/api/audio/restart", .method = HTTP_POST, .handler = api_restart};

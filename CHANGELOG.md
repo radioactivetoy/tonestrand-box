@@ -2,6 +2,17 @@
 
 Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helrig-box) (see [PROVENANCE.md](PROVENANCE.md)). Dates are 2026.
 
+## 1.4.0 (unreleased): the Box can record the pedal's audio
+
+- New: `/api/audio/*` (docs: `firmware/docs/audio-capture-protocol.md`). ToneStrand can ask the Box to record up to 10 s of the HX Stomp's USB audio, fetch it over Wi-Fi in pieces (also while the recording runs) and, for a measurement, play a test sweep into the pedal's USB input (hard limit -24 dBFS). `/api/relay` reports the capability as `audio` (`version` 1, `revision` 2).
+- The audio samples are decoded as the top three bytes of each 4-byte slot, the same way for live pieces, the whole clip and the levels (quiet clips used to read as loud noise in earlier test builds).
+- Recording and fetching are built into the normal firmware (`sdkconfig.audio.defaults`); nothing runs until a client asks. The TCP window is 32 KB for faster clip transfers.
+- A 10 s take is ready about 11 s after the request (the levels are computed in integers: the P4 has no double-precision FPU).
+- The Box checks the pedal's editing channel about 9 s after it starts and reports it as `editing_probe` in `/api/audio/status`; `POST /api/audio/probe` repeats it. It writes nothing to the pedal.
+- Wi-Fi: the Box logs why it dropped (reason code), keeps power save off after joining.
+- Known issue: after a restart of the Box that leaves the pedal powered, the pedal's editing channel has stopped answering once or twice, and ToneStrand reports that the pedal did not answer the opening handshake. Switching the Box's power off and on, or replugging the pedal's USB cable, fixes it. Not reproduced since; cause unknown.
+- The bench tools (restart, USB reset, recovery steps, speed test) stay in the audio test build (`audio-test.yml`) and are not in this release. The Wi-Fi chip (C6) firmware is not changed: it is only updated when it reports 0.0.0.
+
 ## 1.3.0 (23 Nov 2026): stable Rust
 
 Numbered 1.3.0 because tags v1.0.0 to v1.2.0 came over from the Helrig Box history.

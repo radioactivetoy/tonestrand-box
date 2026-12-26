@@ -1,17 +1,17 @@
 # Audio capture protocol (version 1)
 
-How a client (ToneStrand) asks the Box to record a short clip of the pedal's USB audio and fetches it over Wi-Fi. The clip is for analysis (levels, frequency response, tone matching): it is a few seconds at most, nobody listens live, and delay does not matter, but the clip must be complete. Status: **draft**, written before the firmware; the bench test behind it is in `docs/dev/audio-test.md`.
+How a client (ToneStrand) asks the Box to record a short clip of the pedal's USB audio and fetches it over Wi-Fi. The clip is for analysis (levels, frequency response, tone matching): it is a few seconds at most, nobody listens live, and delay does not matter, but the clip must be complete. Status: in the Box firmware since 1.4.0 (`audio.revision` 2); the bench tests behind it are in `docs/dev/audio-test.md`.
 
 ## What the Box does
 
-- The Box is a second USB client of the pedal: it takes the pedal's audio streaming interfaces only while it records, and never touches the editing interface. Editing through the Box keeps working during a recording (bench result: 88 editing packets in, 86 out, no loss beyond 2 lost 125 µs slots in 10 s).
+- The Box is a second USB client of the pedal: it takes the pedal's audio streaming interfaces only while it records, and does not disturb the editing interface: while no editing session is open, a recording reads and discards the editing channel so it is not left unread. Editing through the Box keeps working during a recording (bench result: 88 editing packets in, 86 out, no loss beyond 2 lost 125 µs slots in 10 s).
 - During a recording the Box also runs the pedal's playback stream with silence. The HX Stomp only streams its recording side that way (recording interface switched on before playback). Nothing audible is sent and nothing is written to the pedal.
 - The clip is kept in the Box's RAM (up to 10 s of all 8 channels, about 15 MB) until it is discarded, the next recording starts, or the Box restarts.
 - One recording at a time. Wi-Fi is shared with editing: fetch the clip in small pieces (below), not in one transfer.
 
 ## Is it there?
 
-`GET /api/relay` (the existing endpoint) carries `"audio":{"version":1,"max_seconds":10,"rate":48000,"signals":["none","sweep"],"signal_max_level_db":-24}` when the firmware can record. **A missing `audio` field means it cannot.** Every other call below answers 404 on such a firmware.
+`GET /api/relay` (the existing endpoint) carries `"audio":{"version":1,"revision":2,"max_seconds":10,"rate":48000,"signals":["none","sweep"],"signal_max_level_db":-24,"live_fetch":true}` when the firmware can record. **A missing `audio` field means it cannot.** `revision` 2 is the first with correct samples in every fetch (live pieces and the whole clip are the same bytes, also for quiet clips); a firmware without `revision` has bugs in the sample bytes and a client should ask the person to update the Box. Every other call below answers 404 on such a firmware.
 
 ## Calls
 
@@ -89,3 +89,7 @@ Ends a running recording and its signal at once. What was recorded stays; the st
 ## Not in version 1
 
 Playing into a pair other than 5/6 (a Helix re-amp input), other signals, a live stream, anything but 48 kHz. The bench endpoints `/api/audiotest/*` exist only in test builds and are not part of this protocol.
+
+## Known issue: the editing channel can stop answering
+
+After a restart of the Box that leaves the pedal powered (an update, a crash), the pedal's editing channel has been seen not answering ToneStrand's opening handshake ("the pedal did not answer the opening handshake"). The audio is not affected. Switching the Box's power off and on, or replugging the pedal's USB cable, fixes it; nothing the Box can send does. The cause is not known and could not be reproduced with these builds after seven recordings and a restart. The Box checks the channel about 9 s after it starts and reports the result in `/api/audio/status` as `editing_probe` (`answered`, `ms`); `POST /api/audio/probe` repeats the check.
