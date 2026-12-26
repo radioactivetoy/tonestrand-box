@@ -29,6 +29,20 @@ void hxbridge_free(char *p);
 
 void tonerelay_relay_register(httpd_handle_t srv);
 void tonerelay_relay_on_close(httpd_handle_t hd, int fd);
+bool tonerelay_origin_allowed(httpd_req_t *req); /* relay.c: no Origin, or the page this box served */
+
+/* /api/cmd, /ws and the catalog upload carry no token (the Wi-Fi setup page has none to send). A browser on another web page must still not be
+ * able to drive them (a cross-site POST is a "simple request" and needs no permission), so a request that names a foreign Origin is refused. */
+static bool foreign_page(httpd_req_t *req)
+{
+    if (tonerelay_origin_allowed(req)) {
+        return false;
+    }
+    httpd_resp_set_status(req, "403 Forbidden");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"origin_not_allowed\"}");
+    return true;
+}
 
 static const char *FALLBACK =
     "<!DOCTYPE html><html><head><meta charset=utf-8>"
@@ -171,6 +185,9 @@ static esp_err_t api_usb(httpd_req_t *req)
 
 static esp_err_t api_cmd(httpd_req_t *req)
 {
+    if (foreign_page(req)) {
+        return ESP_OK;
+    }
     int len = req->content_len;
     if (len <= 0 || len > CMD_MAX) {
         httpd_resp_set_status(req, "400 Bad Request");
@@ -231,6 +248,9 @@ static esp_err_t api_catalog_get(httpd_req_t *req)
 
 static esp_err_t api_catalog_put(httpd_req_t *req)
 {
+    if (foreign_page(req)) {
+        return ESP_OK;
+    }
     const char *name = catalog_filename(req->uri);
     if (!name) {
         httpd_resp_set_status(req, "400 Bad Request");
@@ -273,6 +293,9 @@ static esp_err_t api_catalog_put(httpd_req_t *req)
 
 static esp_err_t api_catalog_commit(httpd_req_t *req)
 {
+    if (foreign_page(req)) {
+        return ESP_OK;
+    }
     (void)req;
     char *out = hxbridge_catalog_reload();
     if (!out) {
@@ -396,7 +419,13 @@ static esp_err_t ws_send_text(httpd_req_t *req, const char *text)
 static esp_err_t ws_handler(httpd_req_t *req)
 {
     if (req->method == HTTP_GET) {
-        return ESP_OK;
+        if (tonerelay_origin_allowed(req)) {
+            return ESP_OK;
+        }
+        httpd_resp_set_status(req, "403 Forbidden");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"origin_not_allowed\"}");
+        return ESP_FAIL;
     }
     httpd_ws_frame_t frame = {0};
     esp_err_t err = httpd_ws_recv_frame(req, &frame, 0);

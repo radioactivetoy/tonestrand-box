@@ -187,5 +187,31 @@ int main(void)
     assert(!memcmp(h, "RIFF", 4) && !memcmp(h + 8, "WAVEfmt ", 8) && h[22] == 2 && h[34] == 32);
     assert(h[28] == 0x00 && h[29] == 0xDC && h[30] == 0x05 && h[31] == 0x00); /* 48000 * 2 * 4 = 384000 = 0x0005DC00 */
     printf("audcap_core ok\n");
-    return 0;
+        /* the pointer-walking fast paths of audcap_pair_chunk / _chunk24 give the same bytes as the per-sample reference, for every channel pair
+     * of a noisy 8-channel buffer, from an offset, in both layouts */
+    {
+        enum { NF = 1000, NC = 8 };
+        uint8_t *rnd = malloc((size_t)NF * NC * 4);
+        srand(7);
+        for (size_t k = 0; k < (size_t)NF * NC * 4; k++) rnd[k] = (uint8_t)rand();
+        for (int al = 0; al < 3; al++) {
+            audcap_align_t a = al == 0 ? AUDCAP_ALIGN_LEFT : al == 1 ? AUDCAP_ALIGN_UNKNOWN : AUDCAP_ALIGN_RIGHT;
+            for (uint32_t ch = 0; ch + 1 < NC; ch++) {
+                uint8_t o32[300 * 8], o24[300 * 6];
+                audcap_pair_chunk(o32, rnd, 37, 300, NC, ch, a);
+                audcap_pair_chunk24(o24, rnd, 37, 300, NC, ch, a);
+                for (uint32_t i = 0; i < 300; i++) {
+                    for (uint32_t k = 0; k < 2; k++) {
+                        uint32_t v = (uint32_t)audcap_sample(rnd, NC, 37 + i, ch + k, a);
+                        assert(memcmp(o32 + i * 8 + k * 4, &v, 4) == 0); /* little-endian host */
+                        assert(o24[i * 6 + k * 3] == (uint8_t)(v >> 8) && o24[i * 6 + k * 3 + 1] == (uint8_t)(v >> 16) &&
+                               o24[i * 6 + k * 3 + 2] == (uint8_t)(v >> 24));
+                    }
+                }
+            }
+        }
+        free(rnd);
+    }
+
+return 0;
 }

@@ -206,6 +206,15 @@ void audcap_wav_header(uint8_t hdr[44], uint32_t channels, uint32_t rate, uint32
 
 void audcap_pair_chunk(uint8_t *out, const uint8_t *data, uint32_t first, uint32_t n, uint32_t nch, uint32_t ch, audcap_align_t a)
 {
+    if (a != AUDCAP_ALIGN_RIGHT) {
+        /* The slots are already the output words (little endian both ways): walk a pointer and copy 8 bytes a frame. */
+        const uint8_t *src = data + ((size_t)first * nch + ch) * 4;
+        const size_t stride = (size_t)nch * 4;
+        for (uint32_t i = 0; i < n; i++, src += stride, out += 8) {
+            memcpy(out, src, 8);
+        }
+        return;
+    }
     for (uint32_t i = 0; i < n; i++) {
         put32(out + (size_t)i * 8, (uint32_t)audcap_sample(data, nch, first + i, ch, a));
         put32(out + (size_t)i * 8 + 4, (uint32_t)audcap_sample(data, nch, first + i, ch + 1, a));
@@ -214,6 +223,21 @@ void audcap_pair_chunk(uint8_t *out, const uint8_t *data, uint32_t first, uint32
 
 void audcap_pair_chunk24(uint8_t *out, const uint8_t *data, uint32_t first, uint32_t n, uint32_t nch, uint32_t ch, audcap_align_t a)
 {
+    if (a != AUDCAP_ALIGN_RIGHT) {
+        /* The 24 bits are the top three bytes of each slot: copy them straight, no per-sample index arithmetic or calls. This is the
+         * path every fetch takes (the pedal is always left-justified, see DECODE_ALIGN in audcap.c). */
+        const uint8_t *src = data + ((size_t)first * nch + ch) * 4;
+        const size_t stride = (size_t)nch * 4;
+        for (uint32_t i = 0; i < n; i++, src += stride, out += 6) {
+            out[0] = src[1];
+            out[1] = src[2];
+            out[2] = src[3];
+            out[3] = src[5];
+            out[4] = src[6];
+            out[5] = src[7];
+        }
+        return;
+    }
     for (uint32_t i = 0; i < n; i++) {
         for (uint32_t k = 0; k < 2; k++) {
             uint32_t v = (uint32_t)audcap_sample(data, nch, first + i, ch + k, a); /* the 24 bits are the top three bytes */

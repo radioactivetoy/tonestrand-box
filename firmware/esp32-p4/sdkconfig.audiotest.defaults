@@ -6,3 +6,5 @@ CONFIG_TONERELAY_AUDIO_TEST=y
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
 CONFIG_LWIP_TCP_WND_DEFAULT=32768
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
+# The start-up check of the pedal's editing channel (off in releases, see Kconfig): the bench build shows the stuck state at once.
+CONFIG_TONERELAY_AUDIO_BOOT_PROBE=y
