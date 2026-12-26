@@ -24,10 +24,10 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
 
 #include "ota_core.h"
+#include "ota_sig.h"
 #include "tonerelay.h"
 
 #define TAG "tr_ota"
@@ -98,17 +98,8 @@ static bool hdr(httpd_req_t *req, const char *name, char *out, size_t cap)
 /* The signature of the SHA-256 digest of the whole image, against the key that is built in. */
 static bool signature_ok(const uint8_t digest[32], const uint8_t *sig, size_t sig_len)
 {
-    mbedtls_pk_context pk;
-    mbedtls_pk_init(&pk);
-    bool ok = false;
     size_t pem_len = (size_t)(ota_pubkey_pem_end - ota_pubkey_pem_start);
-    if (mbedtls_pk_parse_public_key(&pk, (const unsigned char *)ota_pubkey_pem_start, pem_len) == 0) {
-        ok = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, digest, 32, sig, sig_len) == 0;
-    } else {
-        ESP_LOGE(TAG, "the built-in update key does not parse");
-    }
-    mbedtls_pk_free(&pk);
-    return ok;
+    return ota_signature_ok(ota_pubkey_pem_start, pem_len, digest, sig, sig_len);
 }
 
 static void restart_task(void *arg)

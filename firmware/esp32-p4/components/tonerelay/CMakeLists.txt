@@ -57,6 +57,7 @@ idf_component_register(
         "diag_core.c"
         "ota.c"
         "ota_core.c"
+        "ota_sig.c"
         "tonerelay.c"
         "c6_ota.c"
         "catalog.c"
