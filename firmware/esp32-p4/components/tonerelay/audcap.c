@@ -87,7 +87,10 @@ static int s_si_n;
 
 static audcap_store_t s_store;
 static audcap_stats_t s_stats;
-static audcap_align_t s_align;
+static audcap_align_t s_align; /* what the end-of-clip check saw: reported by the test status only, nothing is decoded with it */
+/* The HX Stomp's 24 bits are always the top three bytes of a slot (checked sample by sample on real takes). The end-of-clip check cannot tell
+ * that from "right-justified" when the music is quiet, so decoding by its answer made a quiet clip differ from the same clip fetched live. */
+#define DECODE_ALIGN AUDCAP_ALIGN_LEFT
 static uint32_t s_align_low, s_align_top;
 static audcap_level_t s_lv[NCH_MAX];
 static uint32_t s_nch;
@@ -786,7 +789,7 @@ static void run_task(void *arg)
     s_stop_ms = (uint32_t)((t_lv - s_loop_end_us) / 1000);
     if (s_store.frames > 0) {
         s_align = audcap_detect_align(s_store.data, s_store.frames, s_rec.nch, &s_align_low, &s_align_top);
-        audcap_levels(s_store.data, s_store.frames, s_nch, s_align, s_lv);
+        audcap_levels(s_store.data, s_store.frames, s_nch, DECODE_ALIGN, s_lv);
     }
     s_levels_ms = (uint32_t)((esp_timer_get_time() - t_lv) / 1000);
     if (why) {
@@ -1153,7 +1156,7 @@ static esp_err_t wav_api(httpd_req_t *req)
     esp_err_t e = httpd_resp_send_chunk(req, (const char *)hdr, sizeof(hdr));
     for (uint32_t i = 0; e == ESP_OK && i < s_store.frames; i += CHUNK) {
         uint32_t m = s_store.frames - i < CHUNK ? s_store.frames - i : CHUNK;
-        audcap_pair_chunk(buf, s_store.data, i, m, s_rec.nch, ch, s_align);
+        audcap_pair_chunk(buf, s_store.data, i, m, s_rec.nch, ch, DECODE_ALIGN);
         e = httpd_resp_send_chunk(req, (const char *)buf, m * 8);
     }
     if (e == ESP_OK) {
@@ -1506,7 +1509,7 @@ static esp_err_t api_chunk(httpd_req_t *req)
     /* The HX Stomp's 24 bits are in the TOP three bytes of each 4-byte slot (the lowest byte holds other bits, so the end-of-clip check
      * reports "mixed"). audcap_sample() takes the top bytes for everything but RIGHT, so a live piece uses LEFT and is byte for byte the
      * same as the same frames fetched after the end; only a pedal that really sent right-justified data (never seen) changes the whole clip. */
-    audcap_align_t align = live ? AUDCAP_ALIGN_LEFT : s_align;
+    audcap_align_t align = DECODE_ALIGN;
     if (live && (offset < 0 || frames < 1 || (int64_t)offset + frames > (int64_t)avail)) {
         if (offset >= 0 && frames >= 1) {
             return err_reply(req, "409 Conflict", "not_yet", "those frames are not recorded yet; ask again shortly");

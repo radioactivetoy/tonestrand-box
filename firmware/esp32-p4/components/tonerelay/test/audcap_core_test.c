@@ -143,6 +143,27 @@ int main(void)
         }
         assert(strlen(pr.stages) < sizeof(pr.stages));
     }
+    {   /* a QUIET HX Stomp clip (24 bits in the top three bytes, small values, junk in the lowest byte) looks "right-justified" to the end-of-clip
+         * check; decoding by its answer turned the junk into a loud signal. The firmware decodes with LEFT always; this keeps the trap visible. */
+        enum { N5 = 2000, NCH5 = 8 };
+        uint8_t *buf = calloc((size_t)N5 * NCH5, 4);
+        assert(buf);
+        for (uint32_t i = 0; i < N5; i++) {
+            for (uint32_t c = 0; c < NCH5; c++) {
+                int32_t v = (int32_t)((i * 7 + c) % 41) - 20; /* a 24-bit value of at most +-20, about -108 dBFS, in the top three bytes */
+                uint8_t *p = buf + ((size_t)i * NCH5 + c) * 4;
+                p[0] = (uint8_t)((i * 131 + c * 17) | 1); /* junk in the lowest byte */
+                p[1] = (uint8_t)v; p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)(v >> 16);
+            }
+        }
+        assert(audcap_detect_align(buf, N5, NCH5, NULL, NULL) == AUDCAP_ALIGN_RIGHT);
+        audcap_level_t left[NCH5], right[NCH5];
+        audcap_levels(buf, N5, NCH5, AUDCAP_ALIGN_LEFT, left);
+        audcap_levels(buf, N5, NCH5, AUDCAP_ALIGN_RIGHT, right);
+        assert(left[2].rms_db < -100.0);  /* the real, quiet signal */
+        assert(right[2].rms_db > left[2].rms_db + 30.0); /* the junk byte read as signal: what the whole-clip path used to report */
+        free(buf);
+    }
     uint8_t quiet[32 * 4] = {0};
     assert(audcap_detect_align(quiet, 4, 8, NULL, NULL) == AUDCAP_ALIGN_UNKNOWN);
     uint8_t mixed[8] = {1, 2, 3, 0x55, 0, 0, 0, 0};
