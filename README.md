@@ -48,7 +48,7 @@ The box can record a short clip of the pedal's USB audio and hand it to ToneStra
 
 ## Status, honestly
 
-Verified on one board with an HX Stomp and ToneStrand (18 Nov 2026): the firmware builds from a cold start and flashes (from the browser page and with `espflash`),
+Latest check (26 Dec 2026, 1.4.2): every connection worked first time with an HX Stomp and ToneStrand; a RESET press or crash with ToneStrand connected can still need a cable replug. First verified on 18 Nov 2026: the firmware builds from a cold start and flashes (from the browser page and with `espflash`),
 the C6 reports firmware 2.12.13, the Wi-Fi scan lists networks, the box joins Wi-Fi, ToneStrand finds and pairs it, the test page passes and live editing works, over
 your Wi-Fi **and over the box's own network (direct mode, with a password)**, and ToneStrand follows the box between the two.
 
@@ -78,6 +78,7 @@ The box works on 2.4 GHz Wi-Fi only and remembers up to three networks. Pairing 
 - [PROVENANCE.md](PROVENANCE.md): where the project comes from, who did what, what we changed
 - [NOTICE.md](NOTICE.md): licences and credits for everything included
 - [CHANGELOG.md](CHANGELOG.md): changes since the fork
+- [docs/troubleshooting.md](docs/troubleshooting.md): what to do when the pedal does not answer, Wi-Fi drops, setup, direct mode, flashing
 - [docs/status.md](docs/status.md): what is tested, what is not, known limitations, what is planned
 - [docs/flashing.md](docs/flashing.md) · [docs/setup.md](docs/setup.md) · [docs/bluetooth-midi.md](docs/bluetooth-midi.md)
 - Developers: [architecture](docs/dev/architecture.md) · [build](docs/dev/build.md) · [the C6 co-processor](docs/dev/c6-coprocessor.md) · [releasing](docs/dev/releasing.md) · [measurements](docs/dev/measurements.md) · [audio test build](docs/dev/audio-test.md) · [audio protocol](firmware/docs/audio-capture-protocol.md) · [setup page](docs/dev/setup-page.md)
