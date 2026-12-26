@@ -10,7 +10,7 @@ The ESP32-P4 has no radio. On the Waveshare ESP32-P4-NANO an **ESP32-C6-MINI-1**
 ## What we do now
 
 - `scripts/build.sh` builds the P4 firmware, and if `slave_fw/network_adapter.bin` is missing it runs `build-c6-slave.sh` (ESP-IDF must be sourced), then rebuilds so the image is embedded. The image is git-ignored, so each clone builds its own.
-- At boot the P4 compares the C6's version with the embedded image and updates the C6 over SDIO when they differ (seen in the log: C6 2.12.13).
+- At boot the P4 compares the C6's version with the embedded image (the esp_hosted version pinned in `idf_component.yml`). It updates the C6 over SDIO only when the C6 reports 0.0.0 or a strictly older version, at most twice in a row for the same reported version; an equal or newer C6 is never written (`c6_ota_core.c`, tested on the PC). The log line `C6 image ... embedded` shows the verdict (seen in the log: C6 2.12.13).
 - `midi_ble.c` starts the Bluetooth controller before NimBLE.
 
 ## Checking it

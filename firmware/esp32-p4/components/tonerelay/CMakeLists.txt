@@ -57,6 +57,7 @@ idf_component_register(
         "diag_core.c"
         "tonerelay.c"
         "c6_ota.c"
+        "c6_ota_core.c"
         "catalog.c"
         "www_embed.c"
     INCLUDE_DIRS "include"
@@ -82,4 +83,14 @@ set(_slave_fw "${CMAKE_CURRENT_LIST_DIR}/slave_fw/network_adapter.bin")
 if(EXISTS "${_slave_fw}")
     target_add_binary_data(${COMPONENT_LIB} "${_slave_fw}" BINARY)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TONERELAY_HAS_SLAVE_FW=1)
+endif()
+
+# The version of the embedded C6 image: the slave is built from the same esp_hosted release that the host component is pinned to
+# (build-c6-slave.sh copies it from managed_components), so the pin in idf_component.yml is the image's version.
+file(READ "${CMAKE_CURRENT_LIST_DIR}/idf_component.yml" _yml)
+if(_yml MATCHES "espressif/esp_hosted: *\"([0-9]+)\\.([0-9]+)\\.([0-9]+)\"")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        TONERELAY_C6_IMAGE_MAJOR=${CMAKE_MATCH_1} TONERELAY_C6_IMAGE_MINOR=${CMAKE_MATCH_2} TONERELAY_C6_IMAGE_PATCH=${CMAKE_MATCH_3})
+else()
+    message(WARNING "tonerelay: no pinned esp_hosted version in idf_component.yml; the C6 will not be updated except from 0.0.0")
 endif()
