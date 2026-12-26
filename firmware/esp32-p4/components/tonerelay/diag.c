@@ -2,11 +2,14 @@
  * It only reads counters the Box keeps anyway: it does not open the pedal, so it is safe to ask at any time, also during a session. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_random.h"
 #include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_timer.h"
 
 #include "diag_core.h"
@@ -19,6 +22,23 @@ _Static_assert(ESP_RST_POWERON == 1 && ESP_RST_EXT == 2 && ESP_RST_SW == 3 && ES
                "diag_core.c names esp_reset_reason_t values");
 
 static uint32_t s_boot_id;
+
+/* TEST BUILD ONLY (memory tuning): the least free stack, in bytes, each known task has had since it started, and the largest free internal block. */
+static int stacks_json(char *out, size_t cap)
+{
+    static const char *const names[] = {"main", "httpd", "usb-op", "cat-load", "pthread", "usb_lib", "usb_cli", "audcap", "console", "tiT", "sdio_read", "sdio_write", "wifi", "ble_rst"};
+    int n = snprintf(out, cap, "\"stacks\":{\"largest_internal_block\":%u", (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]) && n > 0 && (size_t)n < cap; i++) {
+        TaskHandle_t t = xTaskGetHandle(names[i]);
+        if (t) {
+            n += snprintf(out + n, cap - (size_t)n, ",\"%s\":%u", names[i], (unsigned)uxTaskGetStackHighWaterMark(t));
+        }
+    }
+    if (n > 0 && (size_t)n + 2 < cap) {
+        n += snprintf(out + n, cap - (size_t)n, "}");
+    }
+    return n;
+}
 
 static esp_err_t diag_api(httpd_req_t *req)
 {
@@ -44,10 +64,18 @@ static esp_err_t diag_api(httpd_req_t *req)
     int32_t last_n, last_st;
     helix_usb_stats(&d.usb_drops, &in_ok, &tx_ok, &last_n, &last_st, &parked, &queued);
     d.built = __DATE__ " " __TIME__;
-    char probe[640];
+    char probe[1024];
     int pn = tonerelay_audcap_probe_json(probe, sizeof(probe));
     if (pn <= 0 || (size_t)pn >= sizeof(probe) - 1) {
         probe[0] = 0;
+    }
+    char stacks[360];
+    int sn = stacks_json(stacks, sizeof(stacks));
+    if (sn > 0 && (size_t)sn < sizeof(stacks) && strlen(probe) + (size_t)sn + 2 < sizeof(probe)) {
+        if (probe[0]) {
+            strcat(probe, ",");
+        }
+        strcat(probe, stacks);
     }
     char *out = malloc(1536);
     if (!out) {
