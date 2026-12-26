@@ -129,7 +129,11 @@ jobs:
           . ~/.cargo/env
           scripts/package-web.sh --release
           mkdir out
-          (cd web/firmware && zip -j "../../out/tonestrand-box-web-firmware-$BOX_VERSION.zip" manifest.json app.bin bootloader.bin partition-table.bin)
+          # The zip holds manifest.json and every file the manifest lists (it once missed otadata-blank.bin, which the installer then could not find).
+          (cd web/firmware && zip -j "../../out/tonestrand-box-web-firmware-$BOX_VERSION.zip" manifest.json $(python3 -I -c "import json; print(*[p['file'] for p in json.load(open('manifest.json'))['parts']])"))
+          # Unpack the zip the way the Pages site will and check it against its own manifest.
+          rm -rf "$RUNNER_TEMP/zipcheck" && mkdir "$RUNNER_TEMP/zipcheck" && unzip -q "out/tonestrand-box-web-firmware-$BOX_VERSION.zip" -d "$RUNNER_TEMP/zipcheck"
+          scripts/check-web-firmware.sh "$RUNNER_TEMP/zipcheck"
           cp firmware/esp32-p4/target/riscv32imafc-esp-espidf/release/hxbridge-p4 firmware/esp32-p4/partitions.csv out/
           cp web/firmware/bootloader.bin out/ # for espflash (--bootloader): the one that can go back after a failed update over Wi-Fi
           ls -l out
