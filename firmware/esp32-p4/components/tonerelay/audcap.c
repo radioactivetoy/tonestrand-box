@@ -1343,7 +1343,7 @@ static void close_chan(int c)
     ftx(cl, sizeof(cl), 300);
 }
 
-static volatile bool s_boot_close = true; /* the start-up check closes all three channels before its first handshake (POST /api/audio/tidy?boot=0|1) */
+static volatile bool s_boot_close = false; /* the start-up check closes all three channels before its first handshake (POST /api/audio/tidy?boot=0|1) */
 static struct {
     uint32_t done;     /* start-up checks that sent the closes first */
     uint32_t answered; /* ... whose handshake was answered afterwards */
@@ -1361,7 +1361,7 @@ static RTC_NOINIT_ATTR uint32_t s_rst_magic;
 static RTC_NOINIT_ATTR uint32_t s_rst_rtc[7]; /* ran, dropped, took_ms, refused_during, answered, closed */
 static bool s_rst_prev_have;
 static uint32_t s_rst_prev[7];
-static volatile bool s_rst_close; /* close the session before a restart the Box starts itself (POST /api/audio/tidy?restart_close=0|1). Off: B (RESET connected) worked, C (this close, then restart) did not. */
+static volatile bool s_rst_close = true; /* close the session before a restart the Box starts itself (POST /api/audio/tidy?restart_close=0|1). Off: B (RESET connected) worked, C (this close, then restart) did not. */
 /* The switches (boot, restart_close, on) survive a software restart, so a test can set them and restart. A power-on or a RESET press clears them to the defaults. */
 #define SW_MAGIC 0x53575431u
 static RTC_NOINIT_ATTR uint32_t s_sw_magic;
@@ -1559,7 +1559,7 @@ static int run_probe(bool boot, bool recover)
 /* While true the relay does not open the pedal for a client: the start-up check (which closes a session left live by an earlier run) goes first.
  * A client that arrives meanwhile waits in tonerelay_audcap_yield. Cleared when the check has run, or has given up. */
 #if CONFIG_TONERELAY_AUDIO_BOOT_PROBE
-static volatile bool s_boot_gate = true;
+static volatile bool s_boot_gate = false; /* the start-up close is off by default (see boot_close), so no client waits for it */
 #else
 static volatile bool s_boot_gate = false;
 #endif
@@ -1599,7 +1599,7 @@ void tonerelay_audcap_prepare_restart(void)
     s_rst_rtc[6] = 1; /* stage reached: 1 started, 2 clients refused, 3 client dropped, 4 check done, 5 waited (a restart that shows less crashed on the way) */
     s_rst_magic = RST_MAGIC;
     s_tidy_hold = true;
-    tonerelay_relay_refuse_new(); /* a client that comes back now would open a new session on the pedal just before the restart */
+    tonerelay_relay_refuse_new(true); /* a client that comes back now would open a new session on the pedal just before the restart */
     s_rst_rtc[6] = 2;
     uint32_t dropped = 0;
     if (!s_rst_close) { /* the proven path: the restart goes as a RESET does and the start-up close cleans up */
@@ -2052,6 +2052,27 @@ static esp_err_t api_usb_reset(httpd_req_t *req)
     if (!authorized(req)) {
         return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
     }
+    char cq[64], cl[4] = "0";
+    if (httpd_req_get_url_query_str(req, cq, sizeof(cq)) == ESP_OK) {
+        httpd_query_key_value(cq, "close", cl, sizeof(cl));
+    }
+    bool close_first = cl[0] == '1';
+    if (close_first && s_state != ST_RUNNING) { /* the restart sequence without the restart: drop the client, close the session, wait, then the bus goes down */
+        s_tidy_hold = true;
+        tonerelay_relay_refuse_new(true);
+        if (helix_usb_claimed()) {
+            tonerelay_relay_drop_client();
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        for (int i = 0; i < 20 && s_probe_busy; i++) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        int prc = run_probe(false, false);
+        vTaskDelay(pdMS_TO_TICKS(s_rst_wait_ms > 15000 ? 15000 : s_rst_wait_ms));
+        s_tidy_hold = false;
+        tonerelay_relay_refuse_new(false);
+        ESP_LOGI(TAG, "usb_reset close first: check %s", prc == 0 ? "ran" : "did not run");
+    }
     if (s_state == ST_RUNNING || helix_usb_claimed()) {
         return err_reply(req, "409 Conflict", "busy", "a recording runs or an editing session is open");
     }
@@ -2117,6 +2138,9 @@ void tonerelay_audcap_register(void *handle)
         s_boot_close = s_sw[2];
         s_rst_close = s_sw[3];
     }
+#if CONFIG_TONERELAY_AUDIO_BOOT_PROBE
+    s_boot_gate = s_boot_close; /* only a start-up check that closes holds clients back */
+#endif
     const httpd_uri_t record = {.uri = "/api/audio/record", .method = HTTP_POST, .handler = api_record};
     const httpd_uri_t astatus = {.uri = "/api/audio/status", .method = HTTP_GET, .handler = api_status};
     const httpd_uri_t chunk = {.uri = "/api/audio/chunk", .method = HTTP_GET, .handler = api_chunk};

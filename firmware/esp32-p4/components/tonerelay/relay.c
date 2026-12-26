@@ -257,9 +257,9 @@ static void detach(void)
 /* A restart the Box starts itself: let go of the client and the pedal now (the socket dies with the restart anyway). */
 static volatile bool s_refuse_new; /* a restart the Box started itself has begun: no new client */
 static volatile uint32_t s_refused;
-void tonerelay_relay_refuse_new(void)
+void tonerelay_relay_refuse_new(bool on)
 {
-    s_refuse_new = true;
+    s_refuse_new = on;
 }
 uint32_t tonerelay_relay_refused_count(void)
 {
