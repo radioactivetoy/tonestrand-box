@@ -8,13 +8,13 @@ A small box that puts your Helix or HX pedal on Wi-Fi (and Bluetooth MIDI), so [
 > Helrig, and is not endorsed by them.
 
 The pedal plugs into the box by USB. The box joins your Wi-Fi, or makes its own network. ToneStrand finds it and edits the pedal as it would over a cable.
-For editing, the box only passes the pedal's USB signal along; it never reads or changes your presets. It is also a Bluetooth MIDI device, so a setlist
+For editing, the box only passes the pedal's USB signal along; it never reads or changes your presets. Since 1.4.0 it can also **record the pedal's USB audio** for ToneStrand's assistant (see [Listening](#listening-the-pedals-audio-since-140)). It is also a Bluetooth MIDI device, so a setlist
 app such as OnSong can change presets on the pedal.
 
 Hardware: a [Waveshare ESP32-P4-NANO](https://www.waveshare.com/esp32-p4-nano.htm?sku=29026) (an ESP32-P4 that talks to the pedal over USB-A, plus an ESP32-C6
 that does Wi-Fi and Bluetooth).
 
-**Latest release: [1.4.0](https://github.com/radioactivetoy/tonestrand-box/releases/latest)** (can record the pedal's audio for ToneStrand). Install it from your browser at
+**Latest release: [1.4.0](https://github.com/radioactivetoy/tonestrand-box/releases/latest)** (records the pedal's audio for ToneStrand's assistant: [see Listening](#listening-the-pedals-audio-since-140)). Install it from your browser at
 **https://radioactivetoy.github.io/tonestrand-box/** (desktop Chrome or Edge, about 2 minutes), or with `espflash` ([flashing](docs/flashing.md)).
 
 ## What is different from the Helrig Box
@@ -34,6 +34,17 @@ that does Wi-Fi and Bluetooth).
 | Web flasher | box.helrig.com | [GitHub Pages](https://radioactivetoy.github.io/tonestrand-box/), no analytics |
 
 Editing over Bluetooth is deferred: direct mode already covers "no router" at Wi-Fi speed. See [docs/status.md](docs/status.md).
+
+## Listening: the pedal's audio (since 1.4.0)
+
+The box can record a short clip of the pedal's USB audio and hand it to ToneStrand over Wi-Fi, so the assistant can **listen to your preset without a cable to the computer**. It is for measuring, not for monitoring: nobody hears it live.
+
+- **What it records:** up to 10 seconds, 48 kHz, 24 bits, all of the HX Stomp's 8 channels (1/2 the processed sound, 5/6 the dry guitar). A 10 s take is ready about 11 s after the request.
+- **Two uses:** a riff you play (ToneStrand shows a countdown, then "play now"), and a quiet test sweep the box plays into the pedal's USB input (hard limit -24 dBFS; ToneStrand asks you first and switches the Input block and back). ToneStrand fetches the clip in pieces while the box is still recording, and measures loudness, frequency response, dynamics, noise and distortion. The assistant gets numbers, never the audio.
+- **Editing keeps working** during a recording; nothing is written to the pedal and your presets are not touched.
+- **You need:** box firmware 1.4.0 or newer and ToneStrand 1.2.0 or newer. It is on in the normal firmware, but nothing runs until ToneStrand asks. Tried on one board with an HX Stomp; other pedals are not tested.
+- **After updating the box, switch its power off and on once** (see the known issue below).
+- Protocol for developers: [audio-capture-protocol.md](firmware/docs/audio-capture-protocol.md); bench tests: [audio-test.md](docs/dev/audio-test.md). How to use it in the app: ToneStrand's [docs/EARS.md](https://github.com/radioactivetoy/ToneStrand/blob/main/docs/EARS.md).
 
 ## Status, honestly
 
@@ -59,6 +70,7 @@ protected by pairing, and the setup page uses plain HTTP): read [docs/status.md]
 5. **No Wi-Fi where you play?** Hold **BOOT** for 2 to 4 seconds: the box raises its own network, you join it from the computer, and ToneStrand finds the box there. Unplug and replug the
    box to go back to your Wi-Fi. [Direct mode](docs/setup.md#direct-mode-no-wi-fi-at-all).
 6. **Switch presets from a setlist app** over Bluetooth MIDI: [Bluetooth MIDI](docs/bluetooth-midi.md) (inherited, not yet tested on this fork).
+7. **Let the assistant listen** (optional): switch on the assistant's ears in ToneStrand's Settings and it records your playing through the box. See [Listening](#listening-the-pedals-audio-since-140).
 
 The box works on 2.4 GHz Wi-Fi only and remembers up to three networks. Pairing does not encrypt the traffic, so use the box on a network you trust.
 
