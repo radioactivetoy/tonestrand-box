@@ -10,5 +10,5 @@ rustflags = ["--cfg", "espidf_time64"]
 build-std = ["std", "panic_abort"]
 
 [env]
-ESP_IDF_VERSION = "v5.5.3"
+ESP_IDF_VERSION = "v5.5.7"
 LIBCLANG_PATH = "/usr/lib/aarch64-linux-gnu"

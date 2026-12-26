@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      IDF_VERSION: v5.5.3
+      IDF_VERSION: v5.5.7
     steps:
       - uses: actions/checkout@v4
 
