@@ -1,6 +1,6 @@
 # Status: what is tested and what is not
 
-Last updated 26 Dec 2026 (release 1.4.0). "Verified" means we did it on our board (one Waveshare ESP32-P4-NANO). "Inherited" means the Helrig Box project reports it and we have not repeated it on this fork.
+Last updated 26 Dec 2026 (release 1.4.1). "Verified" means we did it on our board (one Waveshare ESP32-P4-NANO). "Inherited" means the Helrig Box project reports it and we have not repeated it on this fork.
 
 ## Verified on this fork
 
@@ -22,7 +22,7 @@ Last updated 26 Dec 2026 (release 1.4.0). "Verified" means we did it on our boar
 | HX Stomp plugged into the box, edited from ToneStrand over Wi-Fi (18 Nov 2026) | Connects, the test page passes, live editing works |
 | ToneStrand finds and pairs the box by itself | Works (discovery can take several seconds) |
 | Release build on stable Rust 1.100.0 and `esp-idf-sys` 0.38.1, flashed with `espflash` (23 Nov 2026, 1.3.0) | Clean boot, C6 2.12.13, joins Wi-Fi, Bluetooth advertises, web API answers, works with the pedal |
-| Release build 1.4.0 with audio recording (26 Dec 2026), flashed with `espflash` (app only, no erase) | Boots, `/api/relay` reports `audio` revision 2, pedal answers after the Box is power-cycled, Wi-Fi stable (0 drops), recording, live fetch and the sweep work with ToneStrand 1.2.0. Known issue: after a restart or update the pedal's editing channel can stop answering until the Box is power-cycled |
+| Release build 1.4.0 with audio recording (26 Dec 2026), flashed with `espflash` (app only, no erase) | Boots, `/api/relay` reports `audio` revision 2, pedal answers after the Box is power-cycled, Wi-Fi stable (0 drops), recording, live fetch and the sweep work with ToneStrand 1.2.0. Known issue: after a restart or update the pedal's editing channel can stop answering until the pedal's USB cable is replugged or all power is taken off the Box (also seen after a reset and a software restart in the 1.4.1 tests; closing ToneStrand first does not avoid it) |
 
 ## Not tested yet
 
@@ -42,7 +42,7 @@ Helix LT and HX Stomp tested upstream; Bluetooth MIDI with an HX Stomp, an iPad,
 
 Found in a code review of the changes and of the inherited firmware, 18 Nov 2026:
 
-- **The box's Wi-Fi settings are not protected by pairing.** Pairing (the BOOT-button token) guards the pedal relay, but the setup commands (`wifi_join`, `wifi_forget`, `wifi_ap_password`, `wifi_scan` through `/api/cmd`) answer to anyone who can reach the box. On your home network, any device could change or forget the box's Wi-Fi or set the password of its own network. On the box's own network, an open network lets anyone nearby do the same until you set a password. This is how the Helrig Box and ToneRelay work. Use the box on networks you trust and set the password of its own network. Fixing it (asking for the pairing token, or a BOOT press, for these commands) is planned.
+- **The box's Wi-Fi settings were not protected (up to 1.4.0, fixed in 1.4.1).** The setup commands (`wifi_join`, `wifi_forget`, `wifi_ap_password`, `wifi_scan` through `/api/cmd`) answered to anyone who could reach the box, and so did the catalog upload and `/ws`. From 1.4.1 they need the pairing token, except for a device on the box's own network, which may set up Wi-Fi once that network has a password (the first step of setup now). Tested on our board with a build of this code (a refused `wifi_forget` from the home network, first setup after a factory reset, a scan that drops the PC, pairing). Details: `firmware/docs/raw-relay-protocol.md`, section 12.
 - **The setup page sends passwords in plain HTTP.** Both the home Wi-Fi password you type there and the box's own network password travel unencrypted on the network you are on.
 - **No encryption of the editing traffic.** Same as upstream: pairing proves who may connect, it does not encrypt.
 - **Bluetooth MIDI has no pairing window** (upstream): anyone in range can pair with the box. The link is encrypted once paired.
@@ -50,7 +50,6 @@ Found in a code review of the changes and of the inherited firmware, 18 Nov 2026
 
 ## Planned
 
-1. Protect the Wi-Fi setup commands (join, forget, set the own-network password) with the pairing token or a BOOT press.
-2. Test Bluetooth MIDI from a phone, iPad or Mac, and give it a pairing window (upstream has none).
-3. Bluetooth editing is deferred: direct mode already covers "no router" at Wi-Fi speed. Wi-Fi Direct is not possible on ESP-IDF. If it is ever built: a BLE GATT service carrying the same raw relay, bonding and a BOOT pairing window, with Bluetooth MIDI kept through separate switches.
-4. A ToneStrand Box case with our own mark; a status page and over-the-air updates; other pedals and boards.
+1. Test Bluetooth MIDI from a phone, iPad or Mac, and give it a pairing window (upstream has none).
+2. Bluetooth editing is deferred: direct mode already covers "no router" at Wi-Fi speed. Wi-Fi Direct is not possible on ESP-IDF. If it is ever built: a BLE GATT service carrying the same raw relay, bonding and a BOOT pairing window, with Bluetooth MIDI kept through separate switches.
+3. A ToneStrand Box case with our own mark; a status page and over-the-air updates; other pedals and boards.

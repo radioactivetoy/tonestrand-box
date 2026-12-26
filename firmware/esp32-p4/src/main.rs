@@ -40,6 +40,7 @@ mod ffi {
         );
         pub fn helix_usb_last_error() -> *const c_char;
         pub fn tonerelay_wifi_scan_json(buf: *mut c_char, len: usize) -> i32;
+        pub fn tonerelay_wifi_scan_last_json(buf: *mut c_char, len: usize) -> i32;
         pub fn tonerelay_wifi_join(ssid: *const c_char, pass: *const c_char) -> i32;
         pub fn tonerelay_wifi_ap_password(pass: *const c_char) -> i32;
         pub fn tonerelay_wifi_status_json(buf: *mut c_char, len: usize) -> i32;
@@ -182,6 +183,7 @@ impl Bridge {
         let op = cmd.get("op").and_then(Value::as_str).unwrap_or("");
         let mut reply = match op {
             "wifi_scan" => wifi_scan(),
+            "wifi_scan_last" => wifi_scan_last(),
             "wifi_join" => wifi_join(&cmd),
             "wifi_ap_password" => wifi_ap_password(&cmd),
             "wifi_status" => wifi_status(),
@@ -259,7 +261,7 @@ impl Bridge {
             "pid": format!("{:04x}", unsafe { ffi::helix_usb_pid() }),
             "product": "HELIX",
             "ops": [
-                "ping", "info", "wifi_scan", "wifi_join", "wifi_ap_password",
+                "ping", "info", "wifi_scan", "wifi_scan_last", "wifi_join", "wifi_ap_password",
                 "wifi_status", "wifi_forget"
             ],
             "note": if usb {
@@ -366,6 +368,10 @@ fn cstr_json(fill: impl Fn(*mut c_char, usize) -> i32, cap: usize) -> Value {
     let n = (n as usize).min(buf.len().saturating_sub(1));
     serde_json::from_slice(&buf[..n])
         .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}))
+}
+
+fn wifi_scan_last() -> Value {
+    cstr_json(|p, n| unsafe { ffi::tonerelay_wifi_scan_last_json(p, n) }, 4096)
 }
 
 fn wifi_scan() -> Value {
@@ -643,6 +649,106 @@ fn into_c_string(text: String) -> *mut c_char {
             let mut bytes = e.into_vec();
             bytes.retain(|b| *b != 0);
             CString::new(bytes).unwrap_or_default().into_raw()
+        }
+    }
+}
+
+/// What a request with no token may do (http.c decides who is who and calls `hxbridge_handle_limited_json`).
+#[derive(Debug, PartialEq, Eq)]
+enum Limited {
+    Allow,
+    /// The box's own network is still open: set its password before anything else.
+    NeedApPassword,
+    Deny,
+}
+
+/// `ping` and `wifi_status` read nothing private and answer anyone. The Wi-Fi setup operations answer only to a device on the
+/// box's own network, and only once that network has a password, except `wifi_ap_password` itself (the first step of setup).
+/// Everything else, the pedal operations included, needs the token.
+fn limited_op(op: &str, on_setup_network: bool, ap_secured: bool) -> Limited {
+    match op {
+        "ping" | "wifi_status" => Limited::Allow,
+        "wifi_ap_password" if on_setup_network => Limited::Allow,
+        "wifi_scan" | "wifi_scan_last" | "wifi_join" | "wifi_forget" if on_setup_network => {
+            if ap_secured {
+                Limited::Allow
+            } else {
+                Limited::NeedApPassword
+            }
+        }
+        _ => Limited::Deny,
+    }
+}
+
+/// `POST /api/cmd` from a client with no token. `on_setup_network`: the request came in on the box's own Wi-Fi network.
+#[no_mangle]
+pub extern "C" fn hxbridge_handle_limited_json(
+    json: *const c_char,
+    json_len: c_int,
+    on_setup_network: bool,
+) -> *mut c_char {
+    let bytes = if json.is_null() || json_len < 0 {
+        b"{}"
+    } else {
+        unsafe { std::slice::from_raw_parts(json as *const u8, json_len as usize) }
+    };
+    let reply = match serde_json::from_slice::<Value>(bytes) {
+        Ok(cmd) => {
+            let op = cmd.get("op").and_then(Value::as_str).unwrap_or("");
+            let ap_secured = unsafe { ffi::tonerelay_wifi_ap_secured() };
+            let mut reply = match limited_op(op, on_setup_network, ap_secured) {
+                Limited::Allow => match op {
+                    "ping" => json!({"ok": true, "op": "ping", "pong": true}),
+                    "wifi_status" => wifi_status(),
+                    "wifi_scan" => wifi_scan(),
+                    "wifi_scan_last" => wifi_scan_last(),
+                    "wifi_join" => wifi_join(&cmd),
+                    "wifi_forget" => wifi_forget(&cmd),
+                    _ => wifi_ap_password(&cmd),
+                },
+                Limited::NeedApPassword => {
+                    json!({"ok": false, "op": op, "error": "set_ap_password_first"})
+                }
+                Limited::Deny => json!({"ok": false, "op": op, "error": "unauthorized"}),
+            };
+            if let Some(id) = cmd.get("id") {
+                reply["id"] = id.clone();
+            }
+            reply
+        }
+        Err(e) => json!({"ok": false, "error": format!("invalid json: {e}")}),
+    };
+    into_c_string(reply.to_string())
+}
+
+#[cfg(test)]
+mod limited_tests {
+    use super::{limited_op, Limited};
+
+    #[test]
+    fn nothing_but_status_for_a_stranger() {
+        for op in ["wifi_scan", "wifi_scan_last", "wifi_join", "wifi_forget", "wifi_ap_password", "set_param", "get_state", "", "info"] {
+            assert_eq!(limited_op(op, false, true), Limited::Deny, "{op}");
+        }
+        assert_eq!(limited_op("wifi_status", false, false), Limited::Allow);
+        assert_eq!(limited_op("ping", false, false), Limited::Allow);
+    }
+
+    #[test]
+    fn open_setup_network_may_only_set_its_password() {
+        assert_eq!(limited_op("wifi_ap_password", true, false), Limited::Allow);
+        for op in ["wifi_scan", "wifi_scan_last", "wifi_join", "wifi_forget"] {
+            assert_eq!(limited_op(op, true, false), Limited::NeedApPassword, "{op}");
+        }
+    }
+
+    #[test]
+    fn secured_setup_network_may_set_up_wifi_but_not_drive_the_pedal() {
+        for op in ["wifi_scan", "wifi_join", "wifi_forget", "wifi_ap_password", "ping", "wifi_status"] {
+            assert_eq!(limited_op(op, true, true), Limited::Allow, "{op}");
+        }
+        for op in ["set_param", "save_preset", "import_preset", "delete_favorite", "move_block", "get_state", "info"] {
+            assert_eq!(limited_op(op, true, true), Limited::Deny, "{op}");
         }
     }
 }

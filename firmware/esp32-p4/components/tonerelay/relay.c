@@ -168,6 +168,12 @@ static bool token_ok(httpd_req_t *req)
     return same_secret(t, strlen(t), s_token, TOKEN_LEN);
 }
 
+/* For the other handlers (http.c): does this request carry the box's token. */
+bool tonerelay_relay_token_ok(httpd_req_t *req)
+{
+    return token_ok(req);
+}
+
 void tonerelay_relay_start(void)
 {
     s_mu = xSemaphoreCreateMutex();

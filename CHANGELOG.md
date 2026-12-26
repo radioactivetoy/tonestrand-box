@@ -2,12 +2,18 @@
 
 Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helrig-box) (see [PROVENANCE.md](PROVENANCE.md)). Dates are 2026.
 
-## Unreleased
+## 1.4.1 (26 Dec 2026): the Wi-Fi settings need the token
 
-- Security: `/api/cmd`, `/ws` and the catalog upload (`/api/catalog/*`) refuse a request that names a foreign `Origin` (a web page from elsewhere driving the Box through a visitor's browser). They still carry no token; the Wi-Fi setup page and the Box's own web pages are unaffected, native clients send no `Origin`. Needs a run on the Box with the setup page.
+**Update notes.** ToneStrand 1.2.0 (and every released ToneStrand) keeps working: it uses only `/api/relay`, `/api/pair`, `/raw` and `/api/audio/*`, never `/api/cmd`, `/ws` or the catalog upload, which are what the token rule changes. The token lives in the Box's settings area, which an app-only update keeps, so **nobody has to pair again after updating**, and the saved Wi-Fi stays. People only meet the new rules when they change the Box's Wi-Fi from a device that is not on the Box's own network (the setup page asks for a BOOT press), or after a factory reset (first setup now asks for a password for the Box's own network first). A factory reset also forgets the token, so the app pairs again then, as before.
 
+- Security: `POST /api/cmd`, `/ws` and the catalog upload no longer answer to anyone on the network. They need the pairing token (`Authorization: Bearer`), except that a device on the Box's own Wi-Fi network may run `wifi_scan`, `wifi_scan_last`, `wifi_join`, `wifi_forget` and `wifi_ap_password`, and anyone may run `ping` and `wifi_status`. `/api/cmd` also requires `Content-Type: application/json`, and all three refuse a request that names a foreign `Origin` (a web page from elsewhere driving the Box through a visitor's browser). Details: `firmware/docs/raw-relay-protocol.md`, section 12. Checked on a Box: `wifi_forget` from the home network without the token is refused and the Box keeps its Wi-Fi.
+- First-time setup changes: the setup page asks for a password for the Box's own network first, and the Box refuses to scan, join or forget Wi-Fi networks while its own network is open. Your home Wi-Fi name and password are then never sent over an open network. After setting the password the page loses its connection (the Box restarts its network): join the Box's network again with the new password, open the page again, then pick your Wi-Fi.
+- The setup page copes with a scan that drops your connection (a PC on the Box's own network often loses it for a few seconds): the Box keeps the result and the page fetches it when the connection is back. You can also type the network name instead of picking it.
+- Changing the Wi-Fi of a Box that is already on your network: the setup page asks you to press BOOT once on the board (the same press as pairing), then does it.
 - The Box no longer checks the pedal's editing channel by itself after start-up (`CONFIG_TONERELAY_AUDIO_BOOT_PROBE`, off in releases, on in the audio test build). The check wrote a handshake and a close frame to the pedal at every start, in an order ToneStrand never sends. `POST /api/audio/probe` still does it on request.
 - The alignment pass over a recording runs only in the bench build; audio fetch copies bytes directly; a newer USB packet can no longer overtake parked ones.
+- Documentation: the README has a section on listening; the docs were corrected against the code.
+- **Known issue (corrected):** after the Box restarts or is updated, the pedal's editing channel may stop answering (ToneStrand says the pedal "did not answer the opening handshake"). Unplug the pedal's USB cable and plug it in again, or take all power off the Box and switch it on. Closing ToneStrand first does not avoid it: it showed up after a reset and after a software restart in our tests. Cause unknown. This replaces the 1.4.0 advice, which only mentioned switching the Box off and on.
 
 ## 1.4.0 (26 Dec 2026): the Box can record the pedal's audio
 
