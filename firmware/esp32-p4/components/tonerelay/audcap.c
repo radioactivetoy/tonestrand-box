@@ -1358,9 +1358,9 @@ static struct {
 /* The restart-close result survives the restart it prepares (RTC memory, not cleared by esp_restart), and is shown once, after boot, as restart_close_prev. */
 #define RST_MAGIC 0x52535432u
 static RTC_NOINIT_ATTR uint32_t s_rst_magic;
-static RTC_NOINIT_ATTR uint32_t s_rst_rtc[6]; /* ran, dropped, took_ms, refused_during, answered, closed */
+static RTC_NOINIT_ATTR uint32_t s_rst_rtc[7]; /* ran, dropped, took_ms, refused_during, answered, closed */
 static bool s_rst_prev_have;
-static uint32_t s_rst_prev[6];
+static uint32_t s_rst_prev[7];
 static volatile bool s_rst_close; /* close the session before a restart the Box starts itself (POST /api/audio/tidy?restart_close=0|1). Off: B (RESET connected) worked, C (this close, then restart) did not. */
 /* The switches (boot, restart_close, on) survive a software restart, so a test can set them and restart. A power-on or a RESET press clears them to the defaults. */
 #define SW_MAGIC 0x53575431u
@@ -1595,12 +1595,17 @@ void tonerelay_audcap_prepare_restart(void)
 {
     int64_t t0 = esp_timer_get_time();
     s_rst_st.calls++;
+    memset(s_rst_rtc, 0, sizeof(s_rst_rtc));
+    s_rst_rtc[6] = 1; /* stage reached: 1 started, 2 clients refused, 3 client dropped, 4 check done, 5 waited (a restart that shows less crashed on the way) */
+    s_rst_magic = RST_MAGIC;
     s_tidy_hold = true;
     tonerelay_relay_refuse_new(); /* a client that comes back now would open a new session on the pedal just before the restart */
+    s_rst_rtc[6] = 2;
     uint32_t dropped = 0;
     if (!s_rst_close) { /* the proven path: the restart goes as a RESET does and the start-up close cleans up */
         s_rst_rtc[0] = s_rst_rtc[1] = s_rst_rtc[4] = s_rst_rtc[5] = 0;
         s_rst_rtc[2] = 0;
+        s_rst_rtc[6] = 5;
         s_rst_rtc[3] = tonerelay_relay_refused_count();
         s_rst_magic = RST_MAGIC;
         return;
@@ -1608,6 +1613,7 @@ void tonerelay_audcap_prepare_restart(void)
     if (helix_usb_claimed()) {
         dropped = 1;
         tonerelay_relay_drop_client();
+        s_rst_rtc[6] = 3;
         s_rst_st.dropped++;
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -1623,9 +1629,11 @@ void tonerelay_audcap_prepare_restart(void)
     }
     s_rst_st.at_s = (uint32_t)(esp_timer_get_time() / 1000000);
     s_rst_st.took_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    s_rst_rtc[6] = 4;
     if (prc == 0 && s_rst_wait_ms) {
         vTaskDelay(pdMS_TO_TICKS(s_rst_wait_ms > 15000 ? 15000 : s_rst_wait_ms));
     }
+    s_rst_rtc[6] = 5;
     s_rst_rtc[0] = prc == 0;
     s_rst_rtc[1] = dropped;
     s_rst_rtc[2] = s_rst_st.took_ms;
@@ -1728,19 +1736,19 @@ void tonerelay_audcap_session_ended(void)
 /* "tidy":{...} for /api/audio/status and the tidy switch: the result of the last tidy is also in editing_probe.last (boot false, at_s). */
 static int tidy_json(char *out, size_t cap, bool leading_comma)
 {
-    char rcp[150] = "null";
+    char rcp[170] = "null";
     if (s_rst_prev_have) {
-        snprintf(rcp, sizeof(rcp), "{\"check_ran\":%lu,\"dropped_client\":%lu,\"took_ms\":%lu,\"clients_refused\":%lu,\"answered\":%lu,\"closed\":%lu}",
+        snprintf(rcp, sizeof(rcp), "{\"check_ran\":%lu,\"dropped_client\":%lu,\"took_ms\":%lu,\"clients_refused\":%lu,\"answered\":%lu,\"closed\":%lu,\"stage\":%lu}",
                  (unsigned long)s_rst_prev[0], (unsigned long)s_rst_prev[1], (unsigned long)s_rst_prev[2], (unsigned long)s_rst_prev[3],
-                 (unsigned long)s_rst_prev[4], (unsigned long)s_rst_prev[5]);
+                 (unsigned long)s_rst_prev[4], (unsigned long)s_rst_prev[5], (unsigned long)s_rst_prev[6]);
     }
     int n = snprintf(out, cap,
                      "%s\"tidy\":{\"on\":%s,\"full\":%s,\"clients_gone\":%lu,\"while_off\":%lu,\"started\":%lu,\"ran\":%lu,\"skipped\":%lu,"
-                     "\"last\":\"%s\",\"last_started_s\":%lu,\"last_finished_s\":%lu,\"boot_close\":{\"on\":%s,\"done\":%lu,\"answered_after\":%lu,\"gate_open\":%s,\"clients_waited\":%lu,\"longest_wait_ms\":%lu},\"restart_close\":{\"on\":%s,\"wait_ms\":%lu,\"calls\":%lu,\"ran\":%lu,\"dropped_client\":%lu,\"at_s\":%lu,\"took_ms\":%lu},\"restart_close_prev\":%s,\"real_answer\":%s,\"frames_lost\":%lu,\"drained\":{\"n\":%lu,\"bytes\":%lu,\"from_1001\":%lu,\"from_1002\":%lu,\"from_1080\":%lu,\"last\":\"",
+                     "\"last\":\"%s\",\"last_started_s\":%lu,\"last_finished_s\":%lu,\"reset_reason\":%d,\"boot_close\":{\"on\":%s,\"done\":%lu,\"answered_after\":%lu,\"gate_open\":%s,\"clients_waited\":%lu,\"longest_wait_ms\":%lu},\"restart_close\":{\"on\":%s,\"wait_ms\":%lu,\"calls\":%lu,\"ran\":%lu,\"dropped_client\":%lu,\"at_s\":%lu,\"took_ms\":%lu},\"restart_close_prev\":%s,\"real_answer\":%s,\"frames_lost\":%lu,\"drained\":{\"n\":%lu,\"bytes\":%lu,\"from_1001\":%lu,\"from_1002\":%lu,\"from_1080\":%lu,\"last\":\"",
                      leading_comma ? "," : "", s_tidy ? "true" : "false", s_tidy_full ? "true" : "false", (unsigned long)s_tidy_st.calls,
                      (unsigned long)s_tidy_st.calls_off, (unsigned long)s_tidy_st.started, (unsigned long)s_tidy_st.ran,
                      (unsigned long)s_tidy_st.skipped, s_tidy_st.last, (unsigned long)s_tidy_st.last_at_s, (unsigned long)s_tidy_st.last_end_s,
-                     s_boot_close ? "true" : "false", (unsigned long)s_boot_st.done, (unsigned long)s_boot_st.answered, s_boot_gate ? "false" : "true", (unsigned long)s_boot_gate_waits, (unsigned long)s_boot_gate_max_ms, s_rst_close ? "true" : "false", (unsigned long)s_rst_wait_ms, (unsigned long)s_rst_st.calls,
+                     (int)esp_reset_reason(), s_boot_close ? "true" : "false", (unsigned long)s_boot_st.done, (unsigned long)s_boot_st.answered, s_boot_gate ? "false" : "true", (unsigned long)s_boot_gate_waits, (unsigned long)s_boot_gate_max_ms, s_rst_close ? "true" : "false", (unsigned long)s_rst_wait_ms, (unsigned long)s_rst_st.calls,
                      (unsigned long)s_rst_st.ran, (unsigned long)s_rst_st.dropped, (unsigned long)s_rst_st.at_s, (unsigned long)s_rst_st.took_ms,
                      rcp, s_real_answer ? "true" : "false", (unsigned long)s_flog_lost, (unsigned long)s_dr_n, (unsigned long)s_dr_bytes,
                      (unsigned long)s_dr_src[0], (unsigned long)s_dr_src[1], (unsigned long)s_dr_src[2]);
@@ -1828,7 +1836,7 @@ static esp_err_t api_restart(httpd_req_t *req)
         httpd_query_key_value(q, "orderly", orderly, sizeof(orderly));
     }
     esp_err_t e = reply(req, "200 OK", "{\"ok\":true,\"restarting\":true}");
-    xTaskCreate(restart_task, "audrestart", 3072, orderly[0] == '1' ? (void *)1 : NULL, 5, NULL);
+    xTaskCreate(restart_task, "audrestart", 8192, orderly[0] == '1' ? (void *)1 : NULL, 5, NULL);
     return e;
 }
 
