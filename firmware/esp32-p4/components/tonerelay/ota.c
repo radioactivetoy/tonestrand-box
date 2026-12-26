@@ -279,10 +279,14 @@ static esp_err_t update_get(httpd_req_t *req)
     if (run) {
         esp_ota_get_state_partition(run, &st);
     }
-    char b[320];
+    /* "new" after an update means the bootloader has no rollback (flashed with espflash's own bootloader instead of the release's): the update
+     * works, but a version that fails to start is not undone. */
+    const char *state = st == ESP_OTA_IMG_NEW ? "new" : st == ESP_OTA_IMG_PENDING_VERIFY ? "pending" : st == ESP_OTA_IMG_VALID ? "valid"
+                        : st == ESP_OTA_IMG_INVALID ? "invalid" : st == ESP_OTA_IMG_ABORTED ? "aborted" : "undefined";
+    char b[360];
     snprintf(b, sizeof(b),
-             "{\"ok\":true,\"version\":1,\"fw\":\"%s\",\"slot\":\"%s\",\"pending\":%s,\"max_bytes\":%u,\"can_update\":%s,\"signed\":true}",
-             tonerelay_ota_version(), run ? run->label : "", st == ESP_OTA_IMG_PENDING_VERIFY ? "true" : "false",
+             "{\"ok\":true,\"version\":1,\"fw\":\"%s\",\"slot\":\"%s\",\"state\":\"%s\",\"pending\":%s,\"max_bytes\":%u,\"can_update\":%s,\"signed\":true}",
+             tonerelay_ota_version(), run ? run->label : "", state, st == ESP_OTA_IMG_PENDING_VERIFY ? "true" : "false",
              next ? (unsigned)next->size : 0u,
              (!s_restarting && !tonerelay_relay_client_active() && !tonerelay_audcap_busy() && next) ? "true" : "false");
     return reply(req, "200 OK", b);
@@ -312,6 +316,9 @@ void tonerelay_ota_start(void)
 {
     const esp_partition_t *run = esp_ota_get_running_partition();
     esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_NEW) {
+        ESP_LOGW(TAG, "%s started as NEW: the bootloader has no rollback (flash with the release's bootloader.bin)", tonerelay_ota_version());
+    }
     if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
         ESP_LOGW(TAG, "%s is a new version on trial: it confirms itself in %d s, or the Box goes back to the old one", tonerelay_ota_version(),
                  CONFIRM_AFTER_S);

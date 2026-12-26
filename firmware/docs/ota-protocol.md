@@ -4,7 +4,7 @@ Firmware 1.5.0 and newer. `GET /api/relay` carries `"update":1` and `"fw":"<vers
 
 ## `GET /api/update`
 
-Needs `Authorization: Bearer <token>`. Answers `{"ok":true,"version":1,"fw":"1.5.0","slot":"ota_0","pending":false,"max_bytes":4194304,"can_update":true,"signed":true}`. `pending` is true while a new version is on trial (it confirms itself 45 s after start). `can_update` is false while a client holds the pedal, a recording or check runs, or a restart is on its way.
+Needs `Authorization: Bearer <token>`. Answers `{"ok":true,"version":1,"fw":"1.5.0","slot":"ota_0","state":"valid","pending":false,"max_bytes":4194304,"can_update":true,"signed":true}`. `state` is the running slot's record: `undefined` (flashed by cable), `pending` (on trial), `valid` (confirmed), `aborted`, `invalid`, or `new`, which after an update means the Box was flashed with a bootloader that has no rollback. `pending` is true while a new version is on trial (it confirms itself 45 s after start). `can_update` is false while a client holds the pedal, a recording or check runs, or a restart is on its way.
 
 ## `POST /api/update`
 

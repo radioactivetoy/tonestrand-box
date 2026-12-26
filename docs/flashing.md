@@ -23,10 +23,10 @@ You also need [ToneStrand](https://github.com/radioactivetoy/ToneStrand) on your
 3. Flash (the partition table is needed, otherwise the layout is wrong and the catalog partition is not created):
 
 ```bash
-espflash flash -p COM5 --chip esp32p4 --partition-table partitions.csv --partition-table-offset 0x8000 hxbridge-p4
+espflash flash -p COM5 --chip esp32p4 --partition-table partitions.csv --partition-table-offset 0x8000 --bootloader bootloader.bin hxbridge-p4
 ```
 
-On Linux or macOS from the repository, `scripts/flash.sh -p <port>` does the same; add `--fresh` to also clear the saved Wi-Fi networks and pairings. Install espflash with `cargo install espflash` (or download the release for Windows). We used 4.7.0.
+`bootloader.bin` is in the release's `tonestrand-box-web-firmware-<version>.zip` (or `firmware/esp32-p4/target/riscv32imafc-esp-espidf/release/`). Use it: without it espflash writes its own bootloader, which cannot return to the old version after a failed update over Wi-Fi. On Linux or macOS from the repository, `scripts/flash.sh -p <port>` does the same; add `--fresh` to also clear the saved Wi-Fi networks and pairings. Install espflash with `cargo install espflash` (or download the release for Windows). We used 4.7.0.
 
 4. Power-cycle the board, then continue with [Setting up a ToneStrand Box](setup.md). After an update, if ToneStrand cannot connect to the pedal ("did not answer the opening handshake"), switch the box's power off for about 10 seconds and on again, with the pedal's USB cable left in.
 

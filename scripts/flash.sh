@@ -25,7 +25,10 @@ done
 cd "$TONERELAY_DIR/esp32-p4"
 BIN="target/riscv32imafc-esp-espidf/$KIND/hxbridge-p4"
 [[ -f "$BIN" ]] || { echo "no build at $BIN: run scripts/build.sh first." >&2; exit 1; }
-espflash flash -p "$PORT" --chip esp32p4 --partition-table partitions.csv --partition-table-offset 0x8000 "$BIN"
+# The bootloader built with the app must be the one on the Box: only that one can go back to the old version after a failed update.
+BL="target/riscv32imafc-esp-espidf/$KIND/bootloader.bin"; [[ -f "$BL" ]] || BL="target/riscv32imafc-esp-espidf/$KIND/build/bootloader.bin"
+BLARG=(); [[ -f "$BL" ]] && BLARG=(--bootloader "$BL")
+espflash flash -p "$PORT" --chip esp32p4 --partition-table partitions.csv --partition-table-offset 0x8000 ${BLARG[@]+"${BLARG[@]}"} "$BIN"
 # Which of the two app slots runs is recorded in otadata. A flash by cable puts the new app in the first slot, so the record is blanked,
 # otherwise a Box that had been updated over Wi-Fi would keep starting the old version from the second slot.
 espflash erase-region -p "$PORT" --chip esp32p4 0x810000 0x2000

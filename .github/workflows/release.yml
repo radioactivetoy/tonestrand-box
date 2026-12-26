@@ -97,6 +97,7 @@ jobs:
           mkdir out
           (cd web/firmware && zip -j "../../out/tonestrand-box-web-firmware-$BOX_VERSION.zip" manifest.json app.bin bootloader.bin partition-table.bin)
           cp firmware/esp32-p4/target/riscv32imafc-esp-espidf/release/hxbridge-p4 firmware/esp32-p4/partitions.csv out/
+          cp web/firmware/bootloader.bin out/ # for espflash (--bootloader): the one that can go back after a failed update over Wi-Fi
           ls -l out
 
       - name: Sign the update for Boxes already running (updates over Wi-Fi)
