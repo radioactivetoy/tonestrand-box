@@ -572,7 +572,7 @@ void tonerelay_http_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 24576;
     cfg.task_priority = 16;
-    cfg.max_uri_handlers = 16;
+    cfg.max_uri_handlers = 20;
 #if CONFIG_TONERELAY_AUDIO
     cfg.max_uri_handlers = 40; /* audio capture adds eight, the audio test four more */
 #endif
@@ -646,6 +646,7 @@ void tonerelay_http_start(void)
     httpd_register_uri_handler(srv, &ws);
     tonerelay_relay_register(srv); /* before the /* wildcard so /raw and /api/relay match first */
     tonerelay_audcap_register(srv); /* nothing unless the audio test is built in */
+    tonerelay_diag_register(srv);
     httpd_register_uri_handler(srv, &any);
     httpd_register_uri_handler(srv, &any_head);
     ESP_LOGI(TAG, "HTTP on :80 (%u web files)", (unsigned)www_files_count);

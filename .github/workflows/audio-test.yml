@@ -15,11 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: audcap_core on the PC
-        run: |
-          cd firmware/esp32-p4/components/tonerelay/test
-          cc -std=gnu11 -Wall -Wextra -Werror -I.. -o /tmp/audcap_core_test audcap_core_test.c ../audcap_core.c -lm
-          /tmp/audcap_core_test
+      - name: Firmware tests on the PC
+        run: scripts/host-tests.sh
 
   firmware:
     runs-on: ubuntu-latest

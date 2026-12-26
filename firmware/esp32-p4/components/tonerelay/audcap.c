@@ -2154,6 +2154,11 @@ static esp_err_t api_usb_reset(httpd_req_t *req)
 
 #endif
 
+int tonerelay_audcap_probe_json(char *out, size_t cap)
+{
+    return probe_json(out, cap, false);
+}
+
 void tonerelay_audcap_register(void *handle)
 {
     httpd_handle_t srv = handle;
@@ -2213,5 +2218,13 @@ void tonerelay_audcap_register(void *handle)
 #else /* !CONFIG_TONERELAY_AUDIO */
 
 void tonerelay_audcap_register(void *handle) { (void)handle; }
+
+int tonerelay_audcap_probe_json(char *out, size_t cap)
+{
+    if (cap) {
+        out[0] = 0;
+    }
+    return 0;
+}
 
 #endif

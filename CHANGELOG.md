@@ -2,6 +2,11 @@
 
 Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helrig-box) (see [PROVENANCE.md](PROVENANCE.md)). Dates are 2026.
 
+## Unreleased
+
+- New: `GET /api/diag`, a health report for ToneStrand's Gig check: why the Box last started (crash, watchdog, power dip, power on), a boot id, Wi-Fi signal and drops, lowest free memory, how often the pedal appeared on the USB port, and the last check of the pedal's editing channel. It never opens the pedal. `/api/relay` reports `"diag":1`. Docs: `firmware/docs/diag-protocol.md`.
+- CI: the firmware's plain-C tests (`scripts/host-tests.sh`) now run before the release build, which did not run them before.
+
 ## 1.4.2 (26 Dec 2026): the Box closes the pedal's editing session
 
 - **The Box now closes the editing session on the pedal.** ToneStrand never ends a session with a close, so the pedal kept the old session open; a restart, or a USB bus reset, with such a session open left the pedal's editing channel silent ("did not answer the opening handshake") until the pedal was replugged. About half a second after a client leaves, the Box now opens the pedal itself, sends the opening handshake and the close for the control, events and data channels, and lets go. A client that connects meanwhile is not refused: the check stops and gives way (the app may wait up to ~0.3 s). Before a restart the Box starts itself (factory reset by holding BOOT 5 s) it drops the connected client, refuses new ones, closes the session the same way, waits 3 s for the pedal to finish and restarts; the restart happens within 10 s in any case.
