@@ -1,6 +1,6 @@
 # ToneStrand Box
 
-A small box that puts your Helix or HX pedal on Wi-Fi (and Bluetooth MIDI), so [ToneStrand](https://github.com/radioactivetoy/ToneStrand) can edit it without a cable to your computer. Where there is no Wi-Fi at all, it makes its own network and you edit over that.
+A small box that puts your Helix or HX pedal on Wi-Fi, so [ToneStrand](https://github.com/radioactivetoy/ToneStrand) can edit it without a cable to your computer. Where there is no Wi-Fi at all, it makes its own network and you edit over that.
 
 > **This is a fork.** It starts from the [Helrig Box](https://github.com/maveric1977/helrig-box) by maveric1977 (Yashar Moradi), and its firmware is
 > [ToneRelay](https://github.com/maveric1977/ToneRelay) by Mark Peskett and maveric1977. Almost all of the hard work is theirs.
@@ -8,8 +8,8 @@ A small box that puts your Helix or HX pedal on Wi-Fi (and Bluetooth MIDI), so [
 > Helrig, and is not endorsed by them.
 
 The pedal plugs into the box by USB. The box joins your Wi-Fi, or makes its own network. ToneStrand finds it and edits the pedal as it would over a cable.
-For editing, the box only passes the pedal's USB signal along; it never reads or changes your presets. Since 1.4.0 it can also **record the pedal's USB audio** for ToneStrand's assistant (see [Listening](#listening-the-pedals-audio-since-140)). It is also a Bluetooth MIDI device, so a setlist
-app such as OnSong can change presets on the pedal.
+For editing, the box only passes the pedal's USB signal along; it never reads or changes your presets. Since 1.4.0 it can also **record the pedal's USB audio** for ToneStrand's assistant (see [Listening](#listening-the-pedals-audio-since-140)). Bluetooth MIDI (a setlist
+app such as OnSong changing presets on the pedal) is built in but **off by default**: switch it on in ToneStrand's Settings. While it is on, anyone within Bluetooth range can pair with the box.
 
 Hardware: a [Waveshare ESP32-P4-NANO](https://www.waveshare.com/esp32-p4-nano.htm?sku=29026) (an ESP32-P4 that talks to the pedal over USB-A, plus an ESP32-C6
 that does Wi-Fi and Bluetooth).
@@ -54,7 +54,7 @@ your Wi-Fi **and over the box's own network (direct mode, with a password)**, an
 
 **Known issue (1.4.0, 1.4.1; 1.4.2 closes the session on the pedal itself):** after the Box restarts or is updated, the pedal's editing channel can stop answering. Unplug the pedal's USB cable and plug it in again, or take all power off the Box (its USB port loses power too) and switch it on. In 1.4.2 closing ToneStrand first avoids it; a RESET press or a crash with ToneStrand connected can still cause it; see [status](docs/status.md).
 
-**Not tested:** Bluetooth MIDI from a phone, tablet or Mac (the box advertises; nothing has paired with it on this fork), other pedals than the HX Stomp, other boards.
+**Not tested:** Bluetooth MIDI from a phone, tablet or Mac (off by default; nothing has paired with it on this fork), other pedals than the HX Stomp, other boards.
 Guides inherited from the Helrig Box and not yet repeated on this fork say so. There are also known security limitations (the setup page uses plain HTTP, and the editing traffic is not encrypted): read [docs/status.md](docs/status.md) before relying on it.
 
 ## Get one running
@@ -68,7 +68,7 @@ Guides inherited from the Helrig Box and not yet repeated on this fork say so. T
 4. **Use it.** Plug the pedal into the box's **USB-A** port, open ToneStrand and pick the box (it is found automatically). The first time, press **Pair** and then **BOOT** on the board once.
 5. **No Wi-Fi where you play?** Hold **BOOT** for 2 to 4 seconds: the box raises its own network, you join it from the computer, and ToneStrand finds the box there. Unplug and replug the
    box to go back to your Wi-Fi. [Direct mode](docs/setup.md#direct-mode-no-wi-fi-at-all).
-6. **Switch presets from a setlist app** over Bluetooth MIDI: [Bluetooth MIDI](docs/bluetooth-midi.md) (inherited, not yet tested on this fork).
+6. **Switch presets from a setlist app** over Bluetooth MIDI, once you switch it on: [Bluetooth MIDI](docs/bluetooth-midi.md) (inherited, not yet tested on this fork).
 7. **Let the assistant listen** (optional): switch on the assistant's ears in ToneStrand's Settings and it records your playing through the box. See [Listening](#listening-the-pedals-audio-since-140).
 
 The box works on 2.4 GHz Wi-Fi only and remembers up to three networks. Pairing does not encrypt the traffic, so use the box on a network you trust.

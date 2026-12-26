@@ -1,4 +1,4 @@
-> **Status:** this guide comes from the Helrig Box guide (see [PROVENANCE](../PROVENANCE.md)). Setting up on Wi-Fi, pairing with ToneStrand and direct mode are verified on this fork with an HX Stomp; Bluetooth MIDI is not (see [status](status.md)).
+> **Status:** this guide comes from the Helrig Box guide (see [PROVENANCE](../PROVENANCE.md)). Setting up on Wi-Fi, pairing with ToneStrand and direct mode are verified on this fork with an HX Stomp; Bluetooth MIDI is not, and it is off by default (see [status](status.md)).
 
 # Setting up a ToneStrand Box
 
@@ -66,4 +66,4 @@ The board has only a power light, so nothing blinks. About 5 seconds after the r
 
 Pairing stops other devices on your Wi-Fi from using the pedal through the box. It does not encrypt the traffic between the box and your computer, so use the box on a network you trust, like your home or your rehearsal room.
 
-Bluetooth MIDI is separate. Anyone within Bluetooth range can pair with the box, because there is no pairing window yet. Once paired, the link is encrypted.
+Bluetooth MIDI is off by default (switch in ToneStrand's Settings). While it is on, anyone within Bluetooth range can pair with the box, because there is no pairing window yet. Once paired, the link is encrypted.

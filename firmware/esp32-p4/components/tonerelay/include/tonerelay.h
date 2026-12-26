@@ -120,6 +120,7 @@ void tonerelay_ble_start(void);
 
 /* BLE MIDI input (CONFIG_TONERELAY_BLE_MIDI; without it these do nothing). MIDI bytes written by a phone or DAW reach the sink, which
  * logs them until a destination is set. */
+bool tonerelay_ble_midi_enabled(void); /* the saved Bluetooth MIDI switch (relay.c); off unless switched on */
 void tonerelay_midi_ble_start(void);
 bool tonerelay_midi_ble_up(void);
 /* USB-MIDI event packets (4 bytes each) from the pedal, sent on as BLE MIDI notifications to the connected phone, if one has subscribed. */

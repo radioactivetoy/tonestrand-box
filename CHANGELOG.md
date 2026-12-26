@@ -4,6 +4,8 @@ Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helr
 
 ## Unreleased
 
+- **Bluetooth MIDI is now a switch and OFF by default.** Releases up to 1.4.2 always had it on (the box advertised over Bluetooth and anyone in range could pair). From this version it is off: no Bluetooth stack is started and the box does not advertise, **also on a box updated from an earlier release** (the saved setting is absent, which means off). Switch it on in ToneStrand's Settings (the box restarts; the app disconnects from the pedal first) or with `POST /api/ble {"on":true}` and the token; `GET /api/ble` shows `enabled` and `running`. While it is on, anyone within range can pair. Saved Bluetooth pairings are kept. Turning it on makes the Box's Wi-Fi slower (one run on one Box, Bluetooth off against on: ping 7 ms against 48 ms on average, 20 small downloads 147 ms against 302 ms each, free internal memory 223 KB against 188 KB). The Wi-Fi chip is not touched.
+- Fix: a factory reset now also erases the saved Bluetooth pairings when Bluetooth MIDI is switched off.
 - New: `GET /api/diag`, a health report for ToneStrand's Gig check: why the Box last started (crash, watchdog, power dip, power on), a boot id, Wi-Fi signal and drops, lowest free memory, how often the pedal appeared on the USB port, and the last check of the pedal's editing channel. It never opens the pedal. `/api/relay` reports `"diag":1`. Docs: `firmware/docs/diag-protocol.md`.
 - CI: the firmware's plain-C tests (`scripts/host-tests.sh`) now run before the release build, which did not run them before.
 
