@@ -272,6 +272,11 @@ uint32_t tonerelay_relay_refused_count(void)
     return s_refused;
 }
 
+bool tonerelay_relay_client_active(void)
+{
+    return s_active;
+}
+
 void tonerelay_relay_drop_client(void)
 {
     int fd = s_fd;
@@ -619,11 +624,11 @@ static esp_err_t relay_api(httpd_req_t *req)
     clean(se, sizeof(se), serial);
     char id[8];
     tonerelay_profile_id(id, sizeof(id));
-    char out[640];
+    char out[768];
     snprintf(out, sizeof(out),
-             "{\"ok\":true,\"relay_only\":%s,\"client\":%s,\"proto\":%d,\"profile\":\"%s\",\"auth\":\"bearer\",\"id\":\"%s\",\"direct\":%s,\"diag\":1,"
+             "{\"ok\":true,\"relay_only\":%s,\"client\":%s,\"proto\":%d,\"profile\":\"%s\",\"auth\":\"bearer\",\"id\":\"%s\",\"direct\":%s,\"diag\":1,\"update\":1,\"fw\":\"%s\","
              "\"pedal\":{\"present\":%s,\"pid\":\"0x%04x\",\"vid\":\"0x0e41\",\"product\":\"%s\",\"serial\":\"%s\"}" AUDIO_CAP "}",
-             s_relay_only ? "true" : "false", s_active ? "true" : "false", PROTO, tonerelay_profile()->name, id, tonerelay_wifi_direct() ? "true" : "false",
+             s_relay_only ? "true" : "false", s_active ? "true" : "false", PROTO, tonerelay_profile()->name, id, tonerelay_wifi_direct() ? "true" : "false", tonerelay_ota_version(),
              helix_usb_present() ? "true" : "false", (unsigned)helix_usb_pid(), pe, se);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, out);

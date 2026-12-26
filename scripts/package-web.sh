@@ -4,7 +4,7 @@
 #   scripts/package-web.sh            from the debug build (what the bench uses)
 #   scripts/package-web.sh --release  from the release build
 #
-# The parts are the bootloader (0x2000), the partition table (0x8000) and the app (0x10000). The settings (NVS, 0x9000), the radio data (0xf000) and the
+# The parts are the bootloader (0x2000), the partition table (0x8000), the app (0x10000) and a blank slot record (otadata, 0xc10000). The settings (NVS, 0x9000), the radio data (0xf000) and the
 # catalog partition are left alone, so a web update keeps the saved Wi-Fi network.
 # Needs espflash and python3. web/firmware is committed and published with the rest of web/ by GitHub Pages (.github/workflows/pages.yml).
 set -euo pipefail
@@ -33,7 +33,9 @@ merged, out, version, tr = sys.argv[1:5]
 d = open(merged, 'rb').read()
 assert d[0x2000] == 0xE9 and d[0x8000:0x8002] == b'\xaa\x50' and d[0x10000] == 0xE9, "unexpected merged layout"
 assert d[0x9000:0x10000] == b'\xff' * 0x7000, "settings area is not padding"
-parts = [("bootloader.bin", 0x2000, d[0x2000:0x8000]), ("partition-table.bin", 0x8000, d[0x8000:0x9000]), ("app.bin", 0x10000, d[0x10000:])]
+parts = [("bootloader.bin", 0x2000, d[0x2000:0x8000]), ("partition-table.bin", 0x8000, d[0x8000:0x9000]), ("app.bin", 0x10000, d[0x10000:]),
+         # An update by cable always starts the new app in the first slot: the record of which slot was running (otadata) is blanked, so the Box does not boot an older version left in the second slot.
+         ("otadata-blank.bin", 0xc10000, b'\xff' * 0x2000)]
 man = {"name": "ToneStrand Box", "chip": "ESP32-P4", "version": version, "toneRelay": tr, "parts": []}
 for name, off, data in parts:
     open(f"{out}/{name}", "wb").write(data)

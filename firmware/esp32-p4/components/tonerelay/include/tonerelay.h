@@ -99,6 +99,11 @@ int tonerelay_catalog_status_json(char *buf, size_t len);
 
 void tonerelay_http_start(void);
 
+/* Updates over Wi-Fi (ota.c, docs/ota-protocol.md) */
+void tonerelay_ota_register(void *httpd_handle); /* an httpd_handle_t: POST/GET /api/update */
+void tonerelay_ota_start(void); /* after the Box has started: confirms the running version once it has shown it works, or lets the bootloader go back */
+const char *tonerelay_ota_version(void); /* the running firmware's version, e.g. "1.5.0" */
+
 /* USB audio capture test (audcap.c; only when CONFIG_TONERELAY_AUDIO_TEST is on, otherwise this does nothing). Adds /api/audiotest/*. */
 void tonerelay_audcap_register(void *httpd_handle); /* an httpd_handle_t */
 int tonerelay_audcap_probe_json(char *out, size_t cap); /* audcap.c: `"editing_probe":{...}` (the last check of the pedal), or 0 bytes when the firmware cannot record */
@@ -106,6 +111,8 @@ void tonerelay_diag_register(void *httpd_handle); /* diag.c: GET /api/diag */
 void tonerelay_relay_refuse_new(bool on);
 uint32_t tonerelay_relay_refused_count(void);
 void tonerelay_relay_drop_client(void); /* audcap.c: release the pedal and drop the client before a restart */
+bool tonerelay_audcap_busy(void); /* a recording or a check of the pedal's editing channel is running */
+bool tonerelay_relay_client_active(void); /* relay.c: a client holds the relay (and with it the pedal) */
 void tonerelay_audcap_prepare_restart(void); /* before a restart the Box starts itself: close the session on the pedal (bench builds) */
 bool tonerelay_audcap_yield(uint32_t max_ms); /* relay.c: let a running check of the pedal finish at once before a client opens it (bench builds; stub otherwise) */
 void tonerelay_audcap_session_ended(void); /* relay.c: a client has gone and the pedal is released (bench builds only: audcap.c defines it) */

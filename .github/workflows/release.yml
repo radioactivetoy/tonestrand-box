@@ -10,6 +10,10 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (a try-out run only; a tag decides the version of a release)"
+        required: false
 
 permissions:
   contents: write
@@ -34,7 +38,7 @@ jobs:
 
       - name: Version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V="0.0.0-ci.${GITHUB_SHA::7}"; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V="${{ github.event.inputs.version }}"; [[ -n "$V" ]] || V="0.0.0-ci.${GITHUB_SHA::7}"; fi
           echo "BOX_VERSION=$V" >> "$GITHUB_ENV"
           echo "Version: $V"
 
@@ -91,6 +95,25 @@ jobs:
           mkdir out
           (cd web/firmware && zip -j "../../out/tonestrand-box-web-firmware-$BOX_VERSION.zip" manifest.json app.bin bootloader.bin partition-table.bin)
           cp firmware/esp32-p4/target/riscv32imafc-esp-espidf/release/hxbridge-p4 firmware/esp32-p4/partitions.csv out/
+          ls -l out
+
+      - name: Sign the update for Boxes already running (updates over Wi-Fi)
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          PUB=firmware/esp32-p4/components/tonerelay/ota_pubkey.pem
+          TESTPUB=$(openssl pkey -in firmware/esp32-p4/ota/test-signing-key.pem -pubout)
+          if [[ "$(cat $PUB)" == "$TESTPUB" ]]; then
+            # The firmware carries the public test key: only a try-out build may be signed with it.
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "This tag would publish a firmware that trusts the public test key. Put the release key's public half in ota_pubkey.pem first (docs/dev/ota.md)." >&2; exit 1; fi
+            KEY=firmware/esp32-p4/ota/test-signing-key.pem
+            echo "::warning::Signed with the public TEST key: for the bench only."
+          else
+            [[ -n "$OTA_SIGNING_KEY" ]] || { echo "The release key (secret OTA_SIGNING_KEY) is not set." >&2; exit 1; }
+            KEY="$RUNNER_TEMP/ota-key.pem"; umask 077; printf '%s\n' "$OTA_SIGNING_KEY" > "$KEY"
+          fi
+          scripts/sign-update.sh web/firmware/app.bin "$KEY" "$BOX_VERSION" out
+          rm -f "$RUNNER_TEMP/ota-key.pem"
           ls -l out
 
       - uses: actions/upload-artifact@v4

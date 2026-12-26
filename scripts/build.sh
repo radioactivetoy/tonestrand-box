@@ -25,6 +25,9 @@ export RUSTC_BOOTSTRAP=1
 # Recording the pedal's USB audio for the app (sdkconfig.audio.defaults): /api/audio/*, see firmware/docs/audio-capture-protocol.md.
 export ESP_IDF_SDKCONFIG_DEFAULTS="${ESP_IDF_SDKCONFIG_DEFAULTS:-sdkconfig.defaults;sdkconfig.midi.defaults;sdkconfig.audio.defaults}"
 cd "$TONERELAY_DIR/esp32-p4"
+# The version the Box reports and compares for updates over Wi-Fi: BOX_VERSION (the release workflow sets it), else 0.0.0-dev.
+printf 'CONFIG_APP_PROJECT_VER_FROM_CONFIG=y\nCONFIG_APP_PROJECT_VER="%s"\n' "${BOX_VERSION:-0.0.0-dev}" > sdkconfig.version.defaults
+export ESP_IDF_SDKCONFIG_DEFAULTS="$ESP_IDF_SDKCONFIG_DEFAULTS;sdkconfig.version.defaults"
 # The profile is read when the C component is configured; touching this file makes cargo rebuild it, so switching profile takes effect.
 touch sdkconfig.defaults
 cargo build "$@"
