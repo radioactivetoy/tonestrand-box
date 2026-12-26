@@ -79,7 +79,18 @@ jobs:
           export LIBCLANG_PATH=$(ls -d /usr/lib/llvm-*/lib | tail -1)
           export ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.midi.defaults;sdkconfig.audiotest.defaults"
           scripts/build.sh --release
-          grep -n "TONERELAY_AUDIO_TEST" firmware/esp32-p4/target/riscv32imafc-esp-espidf/release/build/esp-idf-sys-*/out/sdkconfig | head || true
+
+      - name: Show the build's sdkconfig and component versions
+        run: |
+          # esp-idf-sys puts the generated sdkconfig under out/build/, not out/, so look for it by name. A missing file fails the job:
+          # this step used to end in "|| true" and printed nothing for ever.
+          T=firmware/esp32-p4/target/riscv32imafc-esp-espidf/release/build
+          mkdir -p diag
+          find "$T" -name sdkconfig -path "*esp-idf-sys-*" -print -exec cp {} diag/sdkconfig \; -quit | grep . || { echo "no sdkconfig found under $T"; exit 1; }
+          grep -E "^CONFIG_(COMPILER_OPTIMIZATION|SPIRAM_MALLOC_ALWAYSINTERNAL|FREERTOS_HZ|ESP_DEFAULT_CPU_FREQ_MHZ|TONERELAY_|PM_ENABLE|ESP_TASK_WDT_TIMEOUT_S)" diag/sdkconfig
+          # The component manager's lock file (exact versions of esp_hosted, esp_wifi_remote, mdns, littlefs): kept in the artifact so it can be committed.
+          find firmware/esp32-p4 "$T" -name dependencies.lock -print -exec cp {} diag/dependencies.lock \; -quit | grep . || echo "no dependencies.lock found"
+          cat diag/dependencies.lock 2>/dev/null || true
 
       - name: Package
         run: |
@@ -92,3 +103,8 @@ jobs:
         with:
           name: tonestrand-box-audiotest-${{ env.BOX_VERSION }}
           path: out/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-diag-${{ env.BOX_VERSION }}
+          path: diag/*
