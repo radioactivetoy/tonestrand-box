@@ -88,6 +88,10 @@ jobs:
           echo "== component manager output anywhere on the runner"
           find / \( -name dependencies.lock -o -name managed_components \) -not -path '/proc/*' -not -path '*c6-hosted*' 2>/dev/null | tee diag/where-lock.txt | head -20
           for d in $(grep managed_components diag/where-lock.txt | head -3); do echo "-- $d"; ls "$d"; done
+          echo "== resolved component versions"
+          for d in $(find firmware/esp32-p4/target -type d -name managed_components -path '*out/managed_components' | head -1)/*/; do
+            echo "$(basename "$d") $(grep -m1 -E '^version:' "$d/idf_component.yml" 2>/dev/null) $(cat "$d/.component_hash" 2>/dev/null | cut -c1-16)"
+          done | tee diag/component-versions.txt
           echo "== files named sdkconfig / dependencies.lock / compile_commands.json / *.map under the project and ~/.cache"
           find "$W" ~/.cache -type f \( -name sdkconfig -o -name dependencies.lock -o -name compile_commands.json -o -name '*.map' \) -not -path '*c6-hosted*' 2>/dev/null | tee diag/found.txt
           S=$(grep '/sdkconfig$' diag/found.txt | head -n1)
