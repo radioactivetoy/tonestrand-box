@@ -9,7 +9,7 @@ The P4 talks to the Helix on the **USB-A** OTG high-speed port. The onboard **ES
 USB-C on the NANO is the UART programming port (often a WCH CH343). It must enumerate as `/dev/ttyACM*` or `/dev/ttyUSB*` before flashing. A charge-only cable will not show a serial device. Opening that UART often resets the P4.
 
 ```bash
-. /home/admin/esp/esp-idf-v5.5.3/export.sh
+. /home/admin/esp/esp-idf-v5.5.7/export.sh
 cd /home/admin/hxblue/web && npm run build
 cd /home/admin/hxblue/esp32-p4
 cargo build
