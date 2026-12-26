@@ -1684,11 +1684,11 @@ void tonerelay_audcap_register(void *handle)
 #if CONFIG_TONERELAY_AUDIO_TEST
     const httpd_uri_t ureset = {.uri = "/api/audio/usb_reset", .method = HTTP_POST, .handler = api_usb_reset};
     httpd_register_uri_handler(srv, &ureset);
+    const httpd_uri_t rst = {.uri = "/api/audio/restart", .method = HTTP_POST, .handler = api_restart};
+    httpd_register_uri_handler(srv, &rst);
 #endif
     const httpd_uri_t probe = {.uri = "/api/audio/probe", .method = HTTP_POST, .handler = api_probe};
     httpd_register_uri_handler(srv, &probe);
-    const httpd_uri_t rst = {.uri = "/api/audio/restart", .method = HTTP_POST, .handler = api_restart};
-    httpd_register_uri_handler(srv, &rst);
     xTaskCreate(probe_boot_task, "audprobe", 4096, NULL, 3, NULL); /* one check of the editing channel a few seconds after start-up */
     ESP_LOGW(TAG, "audio capture: /api/audio/* is available (nothing runs until a record request)");
 #if CONFIG_TONERELAY_AUDIO_TEST
