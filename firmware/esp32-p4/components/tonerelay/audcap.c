@@ -1362,6 +1362,11 @@ static RTC_NOINIT_ATTR uint32_t s_rst_rtc[6]; /* ran, dropped, took_ms, refused_
 static bool s_rst_prev_have;
 static uint32_t s_rst_prev[6];
 static volatile bool s_rst_close; /* close the session before a restart the Box starts itself (POST /api/audio/tidy?restart_close=0|1). Off: B (RESET connected) worked, C (this close, then restart) did not. */
+/* The switches (boot, restart_close, on) survive a software restart, so a test can set them and restart. A power-on or a RESET press clears them to the defaults. */
+#define SW_MAGIC 0x53575431u
+static RTC_NOINIT_ATTR uint32_t s_sw_magic;
+static RTC_NOINIT_ATTR uint32_t s_sw[4]; /* tidy, tidy_full, boot_close, restart_close */
+static void sw_save(void);
 static volatile bool s_tidy_hold; /* a restart is closing the session: the tidy of the client that was dropped stays out of it */
 
 /* Sends the handshake once and waits for any answer. */
@@ -1727,6 +1732,15 @@ static int tidy_json(char *out, size_t cap, bool leading_comma)
     return n + snprintf(out + n, cap - n, "]}}");
 }
 
+static void sw_save(void)
+{
+    s_sw[0] = s_tidy;
+    s_sw[1] = s_tidy_full;
+    s_sw[2] = s_boot_close;
+    s_sw[3] = s_rst_close;
+    s_sw_magic = SW_MAGIC;
+}
+
 static esp_err_t api_tidy(httpd_req_t *req)
 {
     if (!authorized(req)) {
@@ -1746,6 +1760,7 @@ static esp_err_t api_tidy(httpd_req_t *req)
             s_boot_close = bo[0] != '0';
         }
     }
+    sw_save();
     char *out = heap_caps_malloc(10240, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); /* not internal RAM: a poll must not dent the heap minimum */
     if (!out) {
         out = malloc(10240);
@@ -2049,6 +2064,12 @@ void tonerelay_audcap_register(void *handle)
         s_rst_prev_have = true;
     }
     s_rst_magic = 0;
+    if (s_sw_magic == SW_MAGIC) {
+        s_tidy = s_sw[0];
+        s_tidy_full = s_sw[1];
+        s_boot_close = s_sw[2];
+        s_rst_close = s_sw[3];
+    }
     const httpd_uri_t record = {.uri = "/api/audio/record", .method = HTTP_POST, .handler = api_record};
     const httpd_uri_t astatus = {.uri = "/api/audio/status", .method = HTTP_GET, .handler = api_status};
     const httpd_uri_t chunk = {.uri = "/api/audio/chunk", .method = HTTP_GET, .handler = api_chunk};
