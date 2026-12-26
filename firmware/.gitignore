@@ -69,3 +69,4 @@ scripts/test-usb-harness.sh
 
 *.swp
 *~
+esp32-p4/sdkconfig.version.defaults

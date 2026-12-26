@@ -53,3 +53,6 @@ CONFIG_ESP_HOSTED_NIMBLE_HCI_VHCI=y
 
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_LOG_MAXIMUM_LEVEL_INFO=y
+
+# Updates over Wi-Fi (components/tonerelay/ota.c): a new version that does not confirm itself is left for the old one.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

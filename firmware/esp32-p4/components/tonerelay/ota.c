@@ -1,0 +1,348 @@
+/*
+ * Updates over Wi-Fi: POST /api/update takes a new application image, checks it, writes it to the other app slot and restarts into it.
+ * GET /api/update says which version runs and whether an update can be taken now. docs/ota-protocol.md describes the protocol.
+ *
+ * What must be true before the Box switches to the new image (nothing changes on the flash that matters until all of it holds):
+ *   - the pairing token, and no foreign Origin (like every other command);
+ *   - no client holds the pedal, no recording or check runs, memory is not low;
+ *   - the image is an ESP32-P4 application of this project, not older than the running version, and fits the slot;
+ *   - the image's SHA-256 is the one the client announced, and esp_ota_end accepts it (its own checksum and hash);
+ *   - the announced SHA-256 carries a valid ECDSA P-256 signature of the key built into this firmware (ota_pubkey.pem).
+ * The new version then starts as "pending": it confirms itself after it has run for CONFIRM_AFTER_S seconds (tonerelay_ota_start). A crash,
+ * a watchdog reset or a power loss before that makes the bootloader go back to the old slot (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE).
+ */
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "mbedtls/sha256.h"
+
+#include "ota_core.h"
+#include "ota_sig.h"
+#include "tonerelay.h"
+
+#define TAG "tr_ota"
+#define CHUNK 4096
+#define CONFIRM_AFTER_S 45
+#define MIN_FREE_INTERNAL (48 * 1024)
+#define SIG_MAX 80 /* a DER ECDSA P-256 signature is at most 72 bytes */
+
+extern const char ota_pubkey_pem_start[] asm("_binary_ota_pubkey_pem_start");
+extern const char ota_pubkey_pem_end[] asm("_binary_ota_pubkey_pem_end");
+
+bool tonerelay_relay_token_ok(httpd_req_t *req);
+bool tonerelay_origin_allowed(httpd_req_t *req);
+
+static atomic_bool s_busy;
+static volatile bool s_restarting;
+
+const char *tonerelay_ota_version(void)
+{
+    static char v[33];
+    if (!v[0]) {
+        const esp_app_desc_t *d = esp_ota_get_app_description();
+        size_t i = 0;
+        for (; d && i < 32 && d->version[i]; i++) {
+            char c = d->version[i];
+            v[i] = (c < 0x20 || c > 0x7e || c == '"' || c == '\\') ? '_' : c;
+        }
+        v[i] = 0;
+        if (!v[0]) {
+            strcpy(v, "0.0.0");
+        }
+    }
+    return v;
+}
+
+static const char *project_name(void)
+{
+    const esp_app_desc_t *d = esp_ota_get_app_description();
+    return d ? d->project_name : "";
+}
+
+static esp_err_t reply(httpd_req_t *req, const char *status, const char *body)
+{
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, body);
+}
+
+/* A refusal before the body has been read: the connection is closed so the unread body does not confuse the next request. */
+static esp_err_t refuse(httpd_req_t *req, const char *status, const char *error)
+{
+    char b[200];
+    snprintf(b, sizeof(b), "{\"ok\":false,\"error\":\"%s\"}", error);
+    httpd_resp_set_hdr(req, "Connection", "close");
+    return reply(req, status, b);
+}
+
+static bool hdr(httpd_req_t *req, const char *name, char *out, size_t cap)
+{
+    size_t n = httpd_req_get_hdr_value_len(req, name);
+    if (n == 0 || n >= cap) {
+        return false;
+    }
+    return httpd_req_get_hdr_value_str(req, name, out, cap) == ESP_OK;
+}
+
+/* The signature of the SHA-256 digest of the whole image, against the key that is built in. */
+static bool signature_ok(const uint8_t digest[32], const uint8_t *sig, size_t sig_len)
+{
+    size_t pem_len = (size_t)(ota_pubkey_pem_end - ota_pubkey_pem_start);
+    return ota_signature_ok(ota_pubkey_pem_start, pem_len, digest, sig, sig_len);
+}
+
+static void restart_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(800)); /* the answer is on its way to the client */
+#if CONFIG_TONERELAY_AUDIO
+    tonerelay_audcap_prepare_restart(); /* close the session on the pedal first, as every restart the Box starts itself does */
+#endif
+    ESP_LOGW(TAG, "restarting into the new version");
+    esp_restart();
+}
+
+static esp_err_t update_post(httpd_req_t *req)
+{
+    if (!tonerelay_origin_allowed(req)) {
+        return refuse(req, "403 Forbidden", "origin_not_allowed");
+    }
+    if (!tonerelay_relay_token_ok(req)) {
+        return refuse(req, "401 Unauthorized", "unauthorized");
+    }
+    bool expected = false;
+    if (!atomic_compare_exchange_strong(&s_busy, &expected, true)) {
+        return refuse(req, "409 Conflict", "busy");
+    }
+    esp_err_t ret = ESP_OK;
+    esp_ota_handle_t oh = 0;
+    bool oh_open = false;
+    mbedtls_sha256_context sha;
+    mbedtls_sha256_init(&sha);
+    uint8_t *chunk = NULL;
+
+    if (s_restarting) {
+        ret = refuse(req, "409 Conflict", "restarting");
+        goto done;
+    }
+    if (tonerelay_relay_client_active() || tonerelay_audcap_busy()) {
+        ret = refuse(req, "409 Conflict", "busy_pedal"); /* ToneStrand closes its session first; a recording must finish */
+        goto done;
+    }
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < MIN_FREE_INTERNAL) {
+        ret = refuse(req, "503 Service Unavailable", "low_memory");
+        goto done;
+    }
+
+    char hash_hex[80], sig_hex[2 * SIG_MAX + 8];
+    uint8_t want_hash[32], sig[SIG_MAX];
+    if (!hdr(req, "X-Image-Sha256", hash_hex, sizeof(hash_hex)) || !ota_hex_decode(hash_hex, want_hash, 32)) {
+        ret = refuse(req, "400 Bad Request", "no_hash");
+        goto done;
+    }
+    size_t sig_len = 0;
+    if (!hdr(req, "X-Signature", sig_hex, sizeof(sig_hex)) || (sig_len = ota_hex_len(sig_hex) / 2) < 8 || sig_len > SIG_MAX ||
+        !ota_hex_decode(sig_hex, sig, sig_len)) {
+        ret = refuse(req, "400 Bad Request", "no_signature");
+        goto done;
+    }
+    const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
+    if (!next) {
+        ret = refuse(req, "500 Internal Server Error", "no_slot");
+        goto done;
+    }
+    size_t total = req->content_len;
+    if (total < OTA_HEAD_BYTES) {
+        ret = refuse(req, "400 Bad Request", "bad_size");
+        goto done;
+    }
+    if (total > next->size) {
+        ret = refuse(req, "413 Payload Too Large", "too_large");
+        goto done;
+    }
+    chunk = heap_caps_malloc(CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!chunk) {
+        ret = refuse(req, "503 Service Unavailable", "low_memory");
+        goto done;
+    }
+
+    mbedtls_sha256_starts(&sha, 0);
+    size_t got = 0;
+    bool first = true;
+    while (got < total) {
+        size_t want = total - got < CHUNK ? total - got : CHUNK;
+        int n = httpd_req_recv(req, (char *)chunk, want);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            n = httpd_req_recv(req, (char *)chunk, want); /* one more try */
+        }
+        if (n <= 0) {
+            ESP_LOGW(TAG, "receive stopped at %u of %u", (unsigned)got, (unsigned)total);
+            ret = ESP_FAIL; /* the client is gone: no answer to send */
+            goto done;
+        }
+        if (first) {
+            /* The first read must hold the head. Over TCP a first read of fewer bytes is possible: top it up. */
+            size_t have = (size_t)n;
+            while (have < OTA_HEAD_BYTES) {
+                int m = httpd_req_recv(req, (char *)chunk + have, CHUNK - have < total - got - have ? CHUNK - have : total - got - have);
+                if (m <= 0) {
+                    ret = ESP_FAIL;
+                    goto done;
+                }
+                have += (size_t)m;
+            }
+            n = (int)have;
+            ota_head_t h;
+            ota_head_result_t hr = ota_check_head(chunk, have, project_name(), &h);
+            if (hr != OTA_HEAD_OK) {
+                const char *e = hr == OTA_HEAD_WRONG_CHIP ? "wrong_chip" : hr == OTA_HEAD_OTHER_APP ? "other_app" : "not_an_image";
+                ret = refuse(req, "422 Unprocessable Entity", e);
+                goto done;
+            }
+            if (ota_version_cmp(h.version, tonerelay_ota_version()) < 0) {
+                ret = refuse(req, "422 Unprocessable Entity", "older_version"); /* going back is done by cable */
+                goto done;
+            }
+            if (esp_ota_begin(next, OTA_WITH_SEQUENTIAL_WRITES, &oh) != ESP_OK) {
+                ret = refuse(req, "500 Internal Server Error", "begin_failed");
+                goto done;
+            }
+            oh_open = true;
+            ESP_LOGI(TAG, "update %s -> %s, %u bytes, into %s", tonerelay_ota_version(), h.version, (unsigned)total, next->label);
+            first = false;
+        }
+        mbedtls_sha256_update(&sha, chunk, (size_t)n);
+        if (esp_ota_write(oh, chunk, (size_t)n) != ESP_OK) {
+            ret = reply(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"write_failed\"}");
+            goto done;
+        }
+        got += (size_t)n;
+    }
+
+    uint8_t digest[32];
+    mbedtls_sha256_finish(&sha, digest);
+    if (memcmp(digest, want_hash, 32) != 0) {
+        ret = reply(req, "422 Unprocessable Entity", "{\"ok\":false,\"error\":\"hash_mismatch\"}");
+        goto done;
+    }
+    if (!signature_ok(digest, sig, sig_len)) {
+        ESP_LOGW(TAG, "the signature does not match the built-in key: image refused");
+        ret = reply(req, "422 Unprocessable Entity", "{\"ok\":false,\"error\":\"bad_signature\"}");
+        goto done;
+    }
+    esp_err_t e = esp_ota_end(oh); /* checks the image's own checksum and hash; the handle is gone after this call */
+    oh_open = false;
+    if (e != ESP_OK) {
+        ret = reply(req, "422 Unprocessable Entity", "{\"ok\":false,\"error\":\"image_invalid\"}");
+        goto done;
+    }
+    if (esp_ota_set_boot_partition(next) != ESP_OK) {
+        ret = reply(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"switch_failed\"}");
+        goto done;
+    }
+    s_restarting = true;
+    ret = reply(req, "200 OK", "{\"ok\":true,\"restarting\":true}");
+    xTaskCreate(restart_task, "ota_restart", 4096, NULL, 5, NULL);
+
+done:
+    if (oh_open) {
+        esp_ota_abort(oh);
+    }
+    mbedtls_sha256_free(&sha);
+    free(chunk);
+    atomic_store(&s_busy, false);
+    if (s_restarting) {
+        atomic_store(&s_busy, true); /* no second update while the restart is on its way */
+    }
+    return ret;
+}
+
+static esp_err_t update_get(httpd_req_t *req)
+{
+    if (!tonerelay_relay_token_ok(req)) {
+        return reply(req, "401 Unauthorized", "{\"ok\":false,\"error\":\"unauthorized\"}");
+    }
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
+    esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    if (run) {
+        esp_ota_get_state_partition(run, &st);
+    }
+    /* "new" after an update means the bootloader has no rollback (flashed with espflash's own bootloader instead of the release's): the update
+     * works, but a version that fails to start is not undone. */
+    const char *state = st == ESP_OTA_IMG_NEW ? "new" : st == ESP_OTA_IMG_PENDING_VERIFY ? "pending" : st == ESP_OTA_IMG_VALID ? "valid"
+                        : st == ESP_OTA_IMG_INVALID ? "invalid" : st == ESP_OTA_IMG_ABORTED ? "aborted" : "undefined";
+    char b[360];
+    snprintf(b, sizeof(b),
+             "{\"ok\":true,\"version\":1,\"fw\":\"%s\",\"slot\":\"%s\",\"state\":\"%s\",\"pending\":%s,\"max_bytes\":%u,\"can_update\":%s,\"signed\":true}",
+             tonerelay_ota_version(), run ? run->label : "", state, st == ESP_OTA_IMG_PENDING_VERIFY ? "true" : "false",
+             next ? (unsigned)next->size : 0u,
+             (!s_restarting && !tonerelay_relay_client_active() && !tonerelay_audcap_busy() && next) ? "true" : "false");
+    return reply(req, "200 OK", b);
+}
+
+void tonerelay_ota_register(void *handle)
+{
+    httpd_handle_t srv = (httpd_handle_t)handle;
+    const httpd_uri_t post = {.uri = "/api/update", .method = HTTP_POST, .handler = update_post};
+    const httpd_uri_t get = {.uri = "/api/update", .method = HTTP_GET, .handler = update_get};
+    httpd_register_uri_handler(srv, &post);
+    httpd_register_uri_handler(srv, &get);
+}
+
+/* A freshly installed version is "pending verify". It confirms itself after it has run for a while with Wi-Fi and the web server up, so a
+ * version that crashes at start-up (or hangs until the watchdog resets it) is left by the bootloader for the old one. */
+static void confirm_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(CONFIRM_AFTER_S * 1000));
+    esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
+    ESP_LOGI(TAG, "new version confirmed after %d s: %s", CONFIRM_AFTER_S, esp_err_to_name(e));
+    vTaskDelete(NULL);
+}
+
+#if CONFIG_TONERELAY_OTA_BROKEN_TEST
+static void broken_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(8000));
+#if CONFIG_TONERELAY_OTA_BROKEN_TEST == 1
+    ESP_LOGE(TAG, "OTA test: crashing on purpose");
+    abort();
+#else
+    ESP_LOGE(TAG, "OTA test: hanging on purpose (the task watchdog resets the Box)");
+    for (;;) {
+        __asm__ volatile("nop");
+    }
+#endif
+}
+#endif
+
+void tonerelay_ota_start(void)
+{
+#if CONFIG_TONERELAY_OTA_BROKEN_TEST
+    ESP_LOGE(TAG, "THIS BUILD IS BROKEN ON PURPOSE (mode %d): it must not stay installed", CONFIG_TONERELAY_OTA_BROKEN_TEST);
+    xTaskCreate(broken_task, "ota_broken", 3072, NULL, configMAX_PRIORITIES - 1, NULL);
+#endif
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_NEW) {
+        ESP_LOGW(TAG, "%s started as NEW: the bootloader has no rollback (flash with the release's bootloader.bin)", tonerelay_ota_version());
+    }
+    if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
+        ESP_LOGW(TAG, "%s is a new version on trial: it confirms itself in %d s, or the Box goes back to the old one", tonerelay_ota_version(),
+                 CONFIRM_AFTER_S);
+        xTaskCreate(confirm_task, "ota_confirm", 3072, NULL, 3, NULL);
+    }
+}

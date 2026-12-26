@@ -55,12 +55,15 @@ idf_component_register(
         "audcap_core.c"
         "diag.c"
         "diag_core.c"
+        "ota.c"
+        "ota_core.c"
+        "ota_sig.c"
         "tonerelay.c"
         "c6_ota.c"
         "catalog.c"
         "www_embed.c"
     INCLUDE_DIRS "include"
-    EMBED_TXTFILES ${_profile_embed}
+    EMBED_TXTFILES ${_profile_embed} "ota_pubkey.pem"
     PRIV_REQUIRES
         usb
         nvs_flash
@@ -76,6 +79,8 @@ idf_component_register(
         driver
         esp_hosted
         joltwallet__littlefs
+        app_update
+        mbedtls
 )
 
 set(_slave_fw "${CMAKE_CURRENT_LIST_DIR}/slave_fw/network_adapter.bin")

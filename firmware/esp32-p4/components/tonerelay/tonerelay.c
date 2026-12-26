@@ -125,6 +125,7 @@ void tonerelay_start(void)
 #else
     ESP_LOGW(TAG, "BLE skipped (C6 HCI unresponsive)");
 #endif
+    tonerelay_ota_start();
     xTaskCreate(console_task, "console", 4096, NULL, 1, NULL);
     ESP_LOGI(TAG, "ToneRelay P4 started");
 }

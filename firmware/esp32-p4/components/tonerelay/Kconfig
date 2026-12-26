@@ -16,6 +16,15 @@ menu "ToneRelay"
             The phone pairs ("Just Works") the first time it talks to the box and the pairing is kept. Turn this off only to test:
             anyone in range can then send MIDI to the box without pairing.
 
+    config TONERELAY_OTA_BROKEN_TEST
+        int "Deliberately broken update, to prove the way back (bench only; 0 = off, 1 = crash, 2 = hang)"
+        default 0
+        range 0 2
+        help
+            A build with 1 aborts 8 s after it starts, one with 2 hangs the CPU so the watchdog resets it, both before the 45 s after which a new
+            version confirms itself. Installed over Wi-Fi it must make the bootloader return to the old version. Set by the Release workflow's
+            manual run (input "broken"), never in a release.
+
     config TONERELAY_AUDIO
         bool "Record the pedal's USB audio for the app (/api/audio/*)"
         default n

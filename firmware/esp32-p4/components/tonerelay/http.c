@@ -647,6 +647,7 @@ void tonerelay_http_start(void)
     tonerelay_relay_register(srv); /* before the /* wildcard so /raw and /api/relay match first */
     tonerelay_audcap_register(srv); /* nothing unless the audio test is built in */
     tonerelay_diag_register(srv);
+    tonerelay_ota_register(srv);
     httpd_register_uri_handler(srv, &any);
     httpd_register_uri_handler(srv, &any_head);
     ESP_LOGI(TAG, "HTTP on :80 (%u web files)", (unsigned)www_files_count);
