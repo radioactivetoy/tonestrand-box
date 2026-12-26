@@ -16,4 +16,21 @@ menu "ToneRelay"
             The phone pairs ("Just Works") the first time it talks to the box and the pairing is kept. Turn this off only to test:
             anyone in range can then send MIDI to the box without pairing.
 
+    config TONERELAY_AUDIO
+        bool "Record the pedal's USB audio for the app (/api/audio/*)"
+        default n
+        help
+            Lets the app ask the box to record a few seconds of the pedal's USB audio (all 8 channels) into PSRAM and fetch it over Wi-Fi in
+            small pieces, for analysis. Needs the pedal's USB audio streams, which the box takes only while it records. See
+            firmware/docs/audio-capture-protocol.md. Enable it with sdkconfig.audio.defaults.
+
+    config TONERELAY_AUDIO_TEST
+        bool "USB audio capture TEST (bench firmware only)"
+        default n
+        select TONERELAY_AUDIO
+        help
+            Adds /api/audiotest/* (bearer token): records a few seconds of the pedal's USB audio into PSRAM and serves it as WAV, with a
+            count of every microframe that delivered no audio. For finding out whether the box can record the pedal; not a release
+            feature. Enable it with sdkconfig.audiotest.defaults. See docs/dev/audio-test.md.
+
 endmenu

@@ -7,6 +7,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -449,6 +450,9 @@ void tonerelay_http_start(void)
     cfg.stack_size = 24576;
     cfg.task_priority = 16;
     cfg.max_uri_handlers = 16;
+#if CONFIG_TONERELAY_AUDIO
+    cfg.max_uri_handlers = 40; /* audio capture adds eight, the audio test four more */
+#endif
     /* Default is 7 sockets with 3 reserved: only 4 HTTP clients. LRU purge
      * then drops the WebSocket when the SPA fetches JS/CSS/fonts. */
     cfg.lru_purge_enable = false;
@@ -518,6 +522,7 @@ void tonerelay_http_start(void)
     httpd_register_uri_handler(srv, &cat_put);
     httpd_register_uri_handler(srv, &ws);
     tonerelay_relay_register(srv); /* before the /* wildcard so /raw and /api/relay match first */
+    tonerelay_audcap_register(srv); /* nothing unless the audio test is built in */
     httpd_register_uri_handler(srv, &any);
     httpd_register_uri_handler(srv, &any_head);
     ESP_LOGI(TAG, "HTTP on :80 (%u web files)", (unsigned)www_files_count);

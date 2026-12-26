@@ -1,0 +1,94 @@
+# Builds the USB audio capture TEST firmware (docs/dev/audio-test.md): the normal firmware plus /api/audiotest/*. It is a bench build,
+# never a release: the files are attached to the run (Actions > this run > Artifacts) and nothing is published.
+name: Audio test build
+
+on:
+  push:
+    branches: ["claude/project-thread-9bgixf"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: audcap_core on the PC
+        run: |
+          cd firmware/esp32-p4/components/tonerelay/test
+          cc -std=gnu11 -Wall -Wextra -Werror -I.. -o /tmp/audcap_core_test audcap_core_test.c ../audcap_core.c -lm
+          /tmp/audcap_core_test
+
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      IDF_VERSION: v5.5.3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        run: |
+          echo "BOX_VERSION=0.0.0-audiotest.${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git wget flex bison gperf python3 python3-venv cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0 clang libclang-dev zip
+
+      - name: Cache ESP-IDF
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/esp
+            ~/.espressif
+          key: idf-${{ env.IDF_VERSION }}-esp32p4-esp32c6
+
+      - name: Install ESP-IDF
+        run: |
+          if [ ! -d ~/esp/esp-idf ]; then
+            mkdir -p ~/esp
+            git clone -b "$IDF_VERSION" --recursive --depth 1 --shallow-submodules https://github.com/espressif/esp-idf.git ~/esp/esp-idf
+          fi
+          ~/esp/esp-idf/install.sh esp32p4,esp32c6
+
+      - name: Rust
+        run: |
+          curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Cache cargo tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin
+          key: cargo-tools-ldproxy-espflash-4.7.0
+
+      - name: Cargo tools (ldproxy, espflash)
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install stable --profile minimal
+          command -v ldproxy >/dev/null || cargo +stable install ldproxy --locked
+          command -v espflash >/dev/null || cargo +stable install espflash --version 4.7.0 --locked
+
+      - name: Build the firmware with the audio test (and the ESP32-C6 image)
+        run: |
+          . ~/.cargo/env
+          . ~/esp/esp-idf/export.sh
+          export LIBCLANG_PATH=$(ls -d /usr/lib/llvm-*/lib | tail -1)
+          export ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.midi.defaults;sdkconfig.audiotest.defaults"
+          scripts/build.sh --release
+          grep -n "TONERELAY_AUDIO_TEST" firmware/esp32-p4/target/riscv32imafc-esp-espidf/release/build/esp-idf-sys-*/out/sdkconfig | head || true
+
+      - name: Package
+        run: |
+          mkdir out
+          cp firmware/esp32-p4/target/riscv32imafc-esp-espidf/release/hxbridge-p4 firmware/esp32-p4/partitions.csv out/
+          cp scripts/audiotest.py out/
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tonestrand-box-audiotest-${{ env.BOX_VERSION }}
+          path: out/*

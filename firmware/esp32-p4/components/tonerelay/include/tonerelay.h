@@ -20,6 +20,8 @@ void tonerelay_start(void);
 int helix_usb_start(void);
 int helix_usb_open(uint16_t *pid_out);
 int helix_usb_close(void);
+int helix_usb_control(uint8_t type, uint8_t req, uint16_t value, uint16_t index); /* diagnostic probe only */
+void helix_usb_clear_endpoints(void);
 int helix_usb_send(const uint8_t *data, size_t len, uint32_t timeout_ms);
 int helix_usb_recv(uint8_t *buf, size_t buf_len, size_t *out_len, uint32_t timeout_ms);
 bool helix_usb_present(void);
@@ -82,6 +84,10 @@ bool tonerelay_wifi_ap_secured(void);
 bool tonerelay_wifi_sta_configured(void);
 bool tonerelay_wifi_sta_up(void);
 bool tonerelay_ble_up(void);
+/* How often the box lost its router since boot, the reason code of the last time (esp_wifi_types.h), and how long ago it was. */
+int tonerelay_wifi_rssi(int *channel);
+int tonerelay_wifi_ps(void);
+void tonerelay_wifi_diag(uint32_t *count, int *reason, uint32_t *secs_ago);
 
 void tonerelay_catalog_start(void);
 bool tonerelay_catalog_ready(void);
@@ -91,6 +97,9 @@ FILE *tonerelay_catalog_open_put(const char *name);
 int tonerelay_catalog_status_json(char *buf, size_t len);
 
 void tonerelay_http_start(void);
+
+/* USB audio capture test (audcap.c; only when CONFIG_TONERELAY_AUDIO_TEST is on, otherwise this does nothing). Adds /api/audiotest/*. */
+void tonerelay_audcap_register(void *httpd_handle); /* an httpd_handle_t */
 
 /* Raw relay (docs/raw-relay-protocol.md). While relay-only is on, the box opens no session of its own. */
 void tonerelay_relay_start(void);

@@ -1,0 +1,8 @@
+# Recording of the pedal's USB audio for the app (components/tonerelay/audcap.c). Add it to the build with
+#   ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.midi.defaults;sdkconfig.audio.defaults"
+# See firmware/docs/audio-capture-protocol.md.
+CONFIG_TONERELAY_AUDIO=y
+# Wi-Fi sending speed: the default 5.7 KB TCP window caps a 30 ms link at about 0.17 MB/s (measured on the Box); a clip is megabytes
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
+CONFIG_LWIP_TCP_WND_DEFAULT=32768
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=32

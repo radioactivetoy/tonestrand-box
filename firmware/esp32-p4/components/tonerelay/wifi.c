@@ -37,6 +37,9 @@ static bool s_ap_on;
 static bool s_choosing; /* a scan is running to pick which saved network to join */
 static volatile bool s_connecting; /* an attempt to join is under way (from esp_wifi_connect until an address or a disconnect) */
 static volatile bool s_direct; /* direct mode: the box keeps its own network up and does not join Wi-Fi until it restarts */
+static uint32_t s_dis_count;   /* disconnects from the router since boot, and why the last one happened (esp_wifi_types.h reason code) */
+static int s_dis_reason;
+static int64_t s_dis_us;
 static bool s_leaving; /* the box let go of its network on purpose: that disconnect is not a failed attempt */
 static char s_skip[33]; /* the network whose last attempt failed: tried again only when nothing else is in range */
 /* For a profile whose setup network is only for setup (setup_ap_only): how long after the box has joined a network the setup
@@ -525,6 +528,13 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
             post_req(REQ_SCAN_DONE);
         }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        {
+            const wifi_event_sta_disconnected_t *dv = (const wifi_event_sta_disconnected_t *)data;
+            s_dis_count++;
+            s_dis_reason = dv ? dv->reason : -1;
+            s_dis_us = esp_timer_get_time();
+            ESP_LOGW(TAG, "STA disconnected: reason %d (%s)", s_dis_reason, s_leaving ? "on purpose" : s_sta_up ? "was up" : "attempt");
+        }
         if (!s_sta_up && !s_leaving) {
             /* An attempt that did not get an address. */
             strncpy(s_skip, s_sta_ssid, sizeof(s_skip) - 1);
@@ -545,6 +555,11 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
             esp_timer_stop(s_sta_retry_timer);
         }
         ESP_LOGI(TAG, "STA ip=%s", s_sta_ip);
+        /* The power-save mode is set again now that the link is up: the radio chip may have applied its own default when it joined */
+        esp_err_t ps_err = esp_wifi_set_ps(WIFI_PS_NONE);
+        wifi_ps_type_t ps_now = WIFI_PS_MAX_MODEM;
+        esp_wifi_get_ps(&ps_now);
+        ESP_LOGI(TAG, "Wi-Fi power save after join: set %s, now mode %d (0 none, 1 min modem, 2 max modem)", esp_err_to_name(ps_err), (int)ps_now);
         if (s_direct) {
             /* The button was pressed while a join was under way: direct mode wins, let go again. */
             s_leaving = true;
@@ -889,4 +904,37 @@ bool tonerelay_wifi_sta_configured(void)
 bool tonerelay_wifi_sta_up(void)
 {
     return s_sta_up;
+}
+
+void tonerelay_wifi_diag(uint32_t *count, int *reason, uint32_t *secs_ago)
+{
+    if (count) {
+        *count = s_dis_count;
+    }
+    if (reason) {
+        *reason = s_dis_reason;
+    }
+    if (secs_ago) {
+        *secs_ago = s_dis_count ? (uint32_t)((esp_timer_get_time() - s_dis_us) / 1000000) : 0;
+    }
+}
+
+/* Signal strength of the router link in dBm and its channel, or 0 when the box is not a station right now. */
+int tonerelay_wifi_rssi(int *channel)
+{
+    wifi_ap_record_t rec;
+    if (s_sta_up && esp_wifi_sta_get_ap_info(&rec) == ESP_OK) {
+        if (channel) {
+            *channel = rec.primary;
+        }
+        return rec.rssi;
+    }
+    return 0;
+}
+
+/* The radio's power-save mode as the chip reports it (0 none, 1 min modem, 2 max modem), or -1. */
+int tonerelay_wifi_ps(void)
+{
+    wifi_ps_type_t t;
+    return esp_wifi_get_ps(&t) == ESP_OK ? (int)t : -1;
 }

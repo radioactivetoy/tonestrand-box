@@ -428,6 +428,49 @@ static void clear_eps(void)
     clear_halt(EP_IN);
 }
 
+/* One control request on endpoint 0 of the open pedal (needs helix_usb_open). Returns the transfer status (USB_TRANSFER_STATUS_COMPLETED = 0 when
+ * it worked), or -1 when it could not be sent. Used by the diagnostic probe in audcap.c only. */
+int helix_usb_control(uint8_t type, uint8_t req, uint16_t value, uint16_t index)
+{
+    if (!s_open || !s_dev) {
+        return -1;
+    }
+    usb_transfer_t *xfer = NULL;
+    if (usb_host_transfer_alloc(sizeof(usb_setup_packet_t), 0, &xfer) != ESP_OK) {
+        return -1;
+    }
+    usb_setup_packet_t *setup = (usb_setup_packet_t *)xfer->data_buffer;
+    setup->bmRequestType = type;
+    setup->bRequest = req;
+    setup->wValue = value;
+    setup->wIndex = index;
+    setup->wLength = 0;
+    xfer->num_bytes = sizeof(usb_setup_packet_t);
+    xfer->device_handle = s_dev;
+    xfer->callback = ctrl_cb;
+    xfer->bEndpointAddress = 0;
+    xfer->timeout_ms = 1000;
+    xSemaphoreTake(s_ctrl_done, 0);
+    if (usb_host_transfer_submit_control(s_client, xfer) != ESP_OK) {
+        usb_host_transfer_free(xfer);
+        return -1;
+    }
+    int st = -1;
+    if (xSemaphoreTake(s_ctrl_done, pdMS_TO_TICKS(1500)) == pdTRUE) {
+        st = s_ctrl_status;
+        usb_host_transfer_free(xfer);
+    } /* a request that never came back is left alone: freeing it would crash the host stack */
+    return st;
+}
+
+/* CLEAR_FEATURE ENDPOINT_HALT on both bulk endpoints of the open pedal, as helix_usb_open does. */
+void helix_usb_clear_endpoints(void)
+{
+    if (s_open && s_dev) {
+        clear_eps();
+    }
+}
+
 int helix_usb_start(void)
 {
     s_lock = xSemaphoreCreateMutex();

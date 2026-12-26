@@ -8,6 +8,7 @@
  * turn it on BEFORE attaching the pedal.
  */
 #include "tonerelay.h"
+#include "sdkconfig.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -532,6 +533,13 @@ static esp_err_t json_reply(httpd_req_t *req, const char *status, const char *bo
     return httpd_resp_sendstr(req, body);
 }
 
+/* A firmware that can record the pedal's audio says so here (docs/audio-capture-protocol.md); a missing field means it cannot. */
+#if CONFIG_TONERELAY_AUDIO
+#define AUDIO_CAP ",\"audio\":{\"version\":1,\"revision\":2,\"max_seconds\":10,\"rate\":48000,\"signals\":[\"none\",\"sweep\"],\"signal_max_level_db\":-24,\"live_fetch\":true}"
+#else
+#define AUDIO_CAP ""
+#endif
+
 static esp_err_t relay_api(httpd_req_t *req)
 {
     if (req->method == HTTP_POST) {
@@ -574,10 +582,10 @@ static esp_err_t relay_api(httpd_req_t *req)
     clean(se, sizeof(se), serial);
     char id[8];
     tonerelay_profile_id(id, sizeof(id));
-    char out[460];
+    char out[640];
     snprintf(out, sizeof(out),
              "{\"ok\":true,\"relay_only\":%s,\"client\":%s,\"proto\":%d,\"profile\":\"%s\",\"auth\":\"bearer\",\"id\":\"%s\",\"direct\":%s,"
-             "\"pedal\":{\"present\":%s,\"pid\":\"0x%04x\",\"vid\":\"0x0e41\",\"product\":\"%s\",\"serial\":\"%s\"}}",
+             "\"pedal\":{\"present\":%s,\"pid\":\"0x%04x\",\"vid\":\"0x0e41\",\"product\":\"%s\",\"serial\":\"%s\"}" AUDIO_CAP "}",
              s_relay_only ? "true" : "false", s_active ? "true" : "false", PROTO, tonerelay_profile()->name, id, tonerelay_wifi_direct() ? "true" : "false",
              helix_usb_present() ? "true" : "false", (unsigned)helix_usb_pid(), pe, se);
     httpd_resp_set_type(req, "application/json");
