@@ -255,6 +255,17 @@ static void detach(void)
 }
 
 /* A restart the Box starts itself: let go of the client and the pedal now (the socket dies with the restart anyway). */
+static volatile bool s_refuse_new; /* a restart the Box started itself has begun: no new client */
+static volatile uint32_t s_refused;
+void tonerelay_relay_refuse_new(void)
+{
+    s_refuse_new = true;
+}
+uint32_t tonerelay_relay_refused_count(void)
+{
+    return s_refused;
+}
+
 void tonerelay_relay_drop_client(void)
 {
     int fd = s_fd;
@@ -386,6 +397,10 @@ static esp_err_t raw_handler(httpd_req_t *req)
         }
         if (!s_relay_only) {
             return refuse(req, "relay_unavailable");
+        }
+        if (s_refuse_new) {
+            s_refused++;
+            return refuse(req, "restarting");
         }
         xSemaphoreTake(s_mu, portMAX_DELAY);
         if (s_active) {
