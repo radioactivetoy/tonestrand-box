@@ -4,6 +4,8 @@ Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helr
 
 ## Unreleased
 
+- Security: `/api/cmd`, `/ws` and the catalog upload (`/api/catalog/*`) refuse a request that names a foreign `Origin` (a web page from elsewhere driving the Box through a visitor's browser). They still carry no token; the Wi-Fi setup page and the Box's own web pages are unaffected, native clients send no `Origin`. Needs a run on the Box with the setup page.
+
 - The Box no longer checks the pedal's editing channel by itself after start-up (`CONFIG_TONERELAY_AUDIO_BOOT_PROBE`, off in releases, on in the audio test build). The check wrote a handshake and a close frame to the pedal at every start, in an order ToneStrand never sends. `POST /api/audio/probe` still does it on request.
 - The alignment pass over a recording runs only in the bench build; audio fetch copies bytes directly; a newer USB packet can no longer overtake parked ones.
 

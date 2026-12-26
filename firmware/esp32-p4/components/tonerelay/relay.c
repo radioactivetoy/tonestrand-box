@@ -342,7 +342,7 @@ static esp_err_t refuse(httpd_req_t *req, const char *code)
  * one from a page this box served itself (Origin and Host name the same authority). Anything else is a page from
  * elsewhere trying to drive the pedal through the visitor's browser. DNS rebinding is not covered: the rebound
  * name shows up in both headers. */
-static bool origin_allowed(httpd_req_t *req)
+bool tonerelay_origin_allowed(httpd_req_t *req)
 {
     size_t olen = httpd_req_get_hdr_value_len(req, "Origin");
     if (olen == 0) {
@@ -365,7 +365,7 @@ static esp_err_t raw_handler(httpd_req_t *req)
     int fd = httpd_req_to_sockfd(req);
     if (req->method == HTTP_GET) {
         crumb(1);
-        if (!origin_allowed(req)) {
+        if (!tonerelay_origin_allowed(req)) {
             return refuse(req, "origin_not_allowed");
         }
         if (!token_ok(req)) {
