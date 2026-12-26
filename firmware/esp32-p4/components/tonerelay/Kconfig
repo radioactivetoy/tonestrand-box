@@ -24,6 +24,16 @@ menu "ToneRelay"
             small pieces, for analysis. Needs the pedal's USB audio streams, which the box takes only while it records. See
             firmware/docs/audio-capture-protocol.md. Enable it with sdkconfig.audio.defaults.
 
+    config TONERELAY_AUDIO_BOOT_PROBE
+        bool "Check the pedal's editing channel by itself after start-up"
+        default n
+        depends on TONERELAY_AUDIO
+        help
+            About 6 s after the pedal appears, send it the opening handshake and read the answer (editing_probe in /api/audio/status with
+            boot true). It writes to the pedal at every start, in a sequence ToneStrand never sends (a handshake and a close with no service
+            opened between them), and the pedal's editing channel has been seen not answering after a restart. Off in releases; the bench
+            build turns it on to see the stuck state at once. POST /api/audio/probe does the same check on request.
+
     config TONERELAY_AUDIO_TEST
         bool "USB audio capture TEST (bench firmware only)"
         default n

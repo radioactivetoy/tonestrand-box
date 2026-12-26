@@ -1379,6 +1379,7 @@ static int run_probe(bool boot, bool recover)
     return 0;
 }
 
+#if CONFIG_TONERELAY_AUDIO_BOOT_PROBE
 static void probe_boot_task(void *arg)
 {
     (void)arg;
@@ -1394,6 +1395,8 @@ static void probe_boot_task(void *arg)
     }
     vTaskDelete(NULL);
 }
+
+#endif /* CONFIG_TONERELAY_AUDIO_BOOT_PROBE */
 
 #if CONFIG_TONERELAY_AUDIO_TEST
 /* Diagnostic: restarts the Box (esp_restart, like a power-on reset of the chip but not of the pedal's 5 V), so a test can restart it without a serial
@@ -1696,7 +1699,9 @@ void tonerelay_audcap_register(void *handle)
 #endif
     const httpd_uri_t probe = {.uri = "/api/audio/probe", .method = HTTP_POST, .handler = api_probe};
     httpd_register_uri_handler(srv, &probe);
+#if CONFIG_TONERELAY_AUDIO_BOOT_PROBE
     xTaskCreate(probe_boot_task, "audprobe", 4096, NULL, 3, NULL); /* one check of the editing channel a few seconds after start-up */
+#endif
     ESP_LOGW(TAG, "audio capture: /api/audio/* is available (nothing runs until a record request)");
 #if CONFIG_TONERELAY_AUDIO_TEST
     const httpd_uri_t start = {.uri = "/api/audiotest/start", .method = HTTP_POST, .handler = start_api};
