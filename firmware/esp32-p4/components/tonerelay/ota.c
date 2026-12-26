@@ -312,8 +312,29 @@ static void confirm_task(void *arg)
     vTaskDelete(NULL);
 }
 
+#if CONFIG_TONERELAY_OTA_BROKEN_TEST
+static void broken_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(8000));
+#if CONFIG_TONERELAY_OTA_BROKEN_TEST == 1
+    ESP_LOGE(TAG, "OTA test: crashing on purpose");
+    abort();
+#else
+    ESP_LOGE(TAG, "OTA test: hanging on purpose (the task watchdog resets the Box)");
+    for (;;) {
+        __asm__ volatile("nop");
+    }
+#endif
+}
+#endif
+
 void tonerelay_ota_start(void)
 {
+#if CONFIG_TONERELAY_OTA_BROKEN_TEST
+    ESP_LOGE(TAG, "THIS BUILD IS BROKEN ON PURPOSE (mode %d): it must not stay installed", CONFIG_TONERELAY_OTA_BROKEN_TEST);
+    xTaskCreate(broken_task, "ota_broken", 3072, NULL, configMAX_PRIORITIES - 1, NULL);
+#endif
     const esp_partition_t *run = esp_ota_get_running_partition();
     esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
     if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_NEW) {

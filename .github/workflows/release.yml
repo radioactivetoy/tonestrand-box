@@ -14,6 +14,9 @@ on:
       version:
         description: "Version to build (a try-out run only; a tag decides the version of a release)"
         required: false
+      broken:
+        description: "Bench only: build a version that fails 8 s after it starts, to prove the way back (1 = crash, 2 = hang; leave empty)"
+        required: false
 
 permissions:
   contents: write
@@ -42,6 +45,10 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V="${{ github.event.inputs.version }}"; [[ -n "$V" ]] || V="0.0.0-ci.${GITHUB_SHA::7}"; fi
           echo "BOX_VERSION=$V" >> "$GITHUB_ENV"
+          if [[ -n "${{ github.event.inputs.broken }}" ]]; then
+            [[ "$GITHUB_REF" != refs/tags/v* ]] || { echo "A release cannot be built broken." >&2; exit 1; }
+            echo "BOX_OTA_BROKEN=${{ github.event.inputs.broken }}" >> "$GITHUB_ENV"
+          fi
           echo "Version: $V"
 
       - name: Packages
