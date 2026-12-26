@@ -1252,7 +1252,11 @@ static const uint8_t PROBE_HELLO[20] = {0x0c, 0x00, 0x00, 0x28, 0x01, 0x10, 0xef
 
 /* Bench frame log: every transfer of the last check, in order (T = sent, R = received, D = drained before sending), with the time in ms since
  * the check began, the length of the transfer and its first 32 bytes in hex. Read it from "tidy"."frames" (GET /api/audio/status). */
+#if CONFIG_TONERELAY_AUDIO_TEST
 #define FLOG_N 40
+#else
+#define FLOG_N 16 /* a release keeps the last check short: the drained transfers are only counted */
+#endif
 static struct {
     char dir;
     uint32_t ms;
@@ -1266,6 +1270,7 @@ static volatile bool s_probe_abort; /* a client is waiting: stop waiting for the
 static bool s_real_answer; /* a received frame came from the control channel 0x1001 (a true handshake answer) */
 
 static uint32_t s_dr_n, s_dr_bytes;
+#if CONFIG_TONERELAY_AUDIO_TEST
 static struct {
     char dir;
     uint32_t ms;
@@ -1274,7 +1279,8 @@ static struct {
 } s_fail_flog[40];
 static int s_fail_n;
 static uint32_t s_fail_at_s, s_fail_dr;
-static bool s_fail_aborted; /* drained transfers (not listed one by one) */
+static bool s_fail_aborted;
+#endif /* drained transfers (not listed one by one) */
 static uint32_t s_dr_src[3];        /* ... by sender: 0x1001, 0x1002, 0x1080 */
 static uint8_t s_dr_last[32];
 static uint16_t s_dr_last_len;
@@ -1485,6 +1491,7 @@ static int run_probe(bool boot, bool recover)
                 snprintf(nm, sizeof(nm), "config%d%d", s0 == 0, s1 == 0);
                 probe_stage(nm, ok);
             }
+#if CONFIG_TONERELAY_AUDIO_TEST /* bench only: see the PR */
             if (!ok) { /* a frame cut in half by the restart would swallow the next bytes as its rest: 9 KB of zeros (padding, never a frame) flush it */
                 static const uint8_t zeros[512];
                 for (int z = 0; z < 18; z++) {
@@ -1494,6 +1501,7 @@ static int run_probe(bool boot, bool recover)
                 ok = probe_hello(1200, &ms, &bytes, head);
                 probe_stage("flush", ok);
             }
+#endif
             if (!ok) {
                 static const uint16_t dev[3] = {0x1001, 0x1002, 0x1080};
                 static const uint16_t host[3] = {0x03ef, 0x03f0, 0x03ed};
@@ -1544,6 +1552,7 @@ static int run_probe(bool boot, bool recover)
     memcpy(s_probe.head, head, sizeof(s_probe.head));
     ESP_LOGI(TAG, "editing probe%s: open %d, answered %s (%lu ms, %lu bytes), closed %s, stages %s", boot ? " (start-up)" : "", rc, ok ? "yes" : "NO",
              (unsigned long)ms, (unsigned long)bytes, closed ? "yes" : "no", s_probe.stages);
+#if CONFIG_TONERELAY_AUDIO_TEST
     if (!ok && rc == 0 && !s_probe_abort) { /* keep the log of the last check that got no answer: the next check overwrites the live one */
         memcpy(s_fail_flog, s_flog, sizeof(s_flog));
         s_fail_n = s_flog_n;
@@ -1551,6 +1560,7 @@ static int run_probe(bool boot, bool recover)
         s_fail_dr = s_dr_n;
         s_fail_aborted = s_probe_abort;
     }
+#endif
     s_probe_busy = false;
     s_probe_abort = false;
     return 0;
@@ -1586,11 +1596,14 @@ static void probe_boot_task(void *arg)
 
 #endif /* CONFIG_TONERELAY_AUDIO_BOOT_PROBE */
 
-#if CONFIG_TONERELAY_AUDIO_TEST
-/* Diagnostic: restarts the Box (esp_restart, like a power-on reset of the chip but not of the pedal's 5 V), so a test can restart it without a serial
- * line or an install. Refused while a recording runs. */
 /* Called before a restart the Box starts itself (update, factory reset, this bench restart): drops a connected client, then runs the same
  * check as the tidy (handshake, closes of all three channels), so the old session is not left live on the pedal. Takes up to about 3 s. */
+static void restart_deadline_cb(void *arg)
+{
+    (void)arg;
+    esp_restart(); /* the close hung: the restart still happens */
+}
+
 void tonerelay_audcap_prepare_restart(void)
 {
     int64_t t0 = esp_timer_get_time();
@@ -1598,18 +1611,21 @@ void tonerelay_audcap_prepare_restart(void)
     memset(s_rst_rtc, 0, sizeof(s_rst_rtc));
     s_rst_rtc[6] = 1; /* stage reached: 1 started, 2 clients refused, 3 client dropped, 4 check done, 5 waited (a restart that shows less crashed on the way) */
     s_rst_magic = RST_MAGIC;
+    /* Whatever happens below, the chip restarts within 10 s of here. */
+    static esp_timer_handle_t deadline;
+    const esp_timer_create_args_t dargs = {.callback = restart_deadline_cb, .name = "rst_deadline"};
+    if (esp_timer_create(&dargs, &deadline) == ESP_OK) {
+        esp_timer_start_once(deadline, 10 * 1000000);
+    }
     s_tidy_hold = true;
     tonerelay_relay_refuse_new(true); /* a client that comes back now would open a new session on the pedal just before the restart */
     s_rst_rtc[6] = 2;
-    uint32_t dropped = 0;
-    if (!s_rst_close) { /* the proven path: the restart goes as a RESET does and the start-up close cleans up */
-        s_rst_rtc[0] = s_rst_rtc[1] = s_rst_rtc[4] = s_rst_rtc[5] = 0;
-        s_rst_rtc[2] = 0;
-        s_rst_rtc[6] = 5;
+    if (!s_rst_close) {
         s_rst_rtc[3] = tonerelay_relay_refused_count();
-        s_rst_magic = RST_MAGIC;
+        s_rst_rtc[6] = 5;
         return;
     }
+    uint32_t dropped = 0;
     if (helix_usb_claimed()) {
         dropped = 1;
         tonerelay_relay_drop_client();
@@ -1617,12 +1633,12 @@ void tonerelay_audcap_prepare_restart(void)
         s_rst_st.dropped++;
         vTaskDelay(pdMS_TO_TICKS(100));
     }
-    bool had = false;
-    for (int i = 0; i < 20 && s_probe_busy; i++) { /* a running tidy: let it finish first (it gives way when asked) */
-        vTaskDelay(pdMS_TO_TICKS(100));
-        had = true;
+    if (s_probe_busy) { /* a running tidy: it gives way when asked */
+        s_probe_abort = true;
+        for (int i = 0; i < 10 && s_probe_busy; i++) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
     }
-    (void)had;
     int prc = run_probe(false, false);
     if (prc == 0) {
         s_rst_st.ran++;
@@ -1630,8 +1646,8 @@ void tonerelay_audcap_prepare_restart(void)
     s_rst_st.at_s = (uint32_t)(esp_timer_get_time() / 1000000);
     s_rst_st.took_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
     s_rst_rtc[6] = 4;
-    if (prc == 0 && s_rst_wait_ms) {
-        vTaskDelay(pdMS_TO_TICKS(s_rst_wait_ms > 15000 ? 15000 : s_rst_wait_ms));
+    if (prc == 0 && s_rst_wait_ms) { /* the pedal needs a moment to finish tearing the session down before the bus goes down */
+        vTaskDelay(pdMS_TO_TICKS(s_rst_wait_ms > 5000 ? 5000 : s_rst_wait_ms));
     }
     s_rst_rtc[6] = 5;
     s_rst_rtc[0] = prc == 0;
@@ -1641,8 +1657,12 @@ void tonerelay_audcap_prepare_restart(void)
     s_rst_rtc[4] = s_probe.answered_last;
     s_rst_rtc[5] = s_probe.closed_last;
     s_rst_magic = RST_MAGIC;
+    ESP_LOGI(TAG, "restart: session closed first (check %s, %lu ms)", prc == 0 ? "ran" : "did not run", (unsigned long)s_rst_st.took_ms);
 }
 
+#if CONFIG_TONERELAY_AUDIO_TEST
+/* Diagnostic (bench): restarts the Box (esp_restart, like a power-on reset of the chip but not of the pedal's 5 V), so a test can restart it without a
+ * serial line or an install. Refused while a recording runs. */
 static void restart_task(void *arg)
 {
     bool orderly = arg != NULL;
@@ -1656,6 +1676,7 @@ static void restart_task(void *arg)
     tonerelay_audcap_prepare_restart();
     esp_restart();
 }
+#endif /* CONFIG_TONERELAY_AUDIO_TEST */
 
 /* Bench experiment (off until switched on with POST /api/audio/tidy?on=1): about half a second after a client has gone, runs the same
  * check as POST /api/audio/probe, which sends the handshake and, when it is answered, the closing message. ToneStrand ends a session
@@ -1700,6 +1721,7 @@ static void tidy_task(void *arg)
  * client is not refused. Waits up to max_ms for that. Returns true when the pedal is free. */
 bool tonerelay_audcap_yield(uint32_t max_ms)
 {
+#if CONFIG_TONERELAY_AUDIO_TEST
     if (s_boot_gate && helix_usb_present()) { /* the start-up check has not run yet: the client waits for it (up to 8 s) */
         int64_t g0 = esp_timer_get_time();
         s_boot_gate_waits++;
@@ -1711,6 +1733,7 @@ bool tonerelay_audcap_yield(uint32_t max_ms)
             s_boot_gate_max_ms = w;
         }
     }
+#endif
     if (!s_probe_busy) {
         return true;
     }
@@ -1733,6 +1756,7 @@ void tonerelay_audcap_session_ended(void)
     }
 }
 
+#if CONFIG_TONERELAY_AUDIO_TEST
 /* "tidy":{...} for /api/audio/status and the tidy switch: the result of the last tidy is also in editing_probe.last (boot false, at_s). */
 static int tidy_json(char *out, size_t cap, bool leading_comma)
 {
@@ -1840,7 +1864,15 @@ static esp_err_t api_restart(httpd_req_t *req)
     return e;
 }
 
-#endif
+#else
+/* Release: a short "tidy" object for support. The check's own result is in editing_probe (boot false). */
+static int tidy_json(char *out, size_t cap, bool leading_comma)
+{
+    return snprintf(out, cap, "%s\"tidy\":{\"clients_gone\":%lu,\"ran\":%lu,\"skipped\":%lu,\"last\":\"%s\",\"restart_closes\":%lu}", leading_comma ? "," : "",
+                    (unsigned long)s_tidy_st.calls, (unsigned long)s_tidy_st.ran, (unsigned long)s_tidy_st.skipped, s_tidy_st.last,
+                    (unsigned long)s_rst_st.ran);
+}
+#endif /* CONFIG_TONERELAY_AUDIO_TEST */
 
 static esp_err_t api_probe(httpd_req_t *req)
 {
@@ -1918,9 +1950,7 @@ static esp_err_t api_status(httpd_req_t *req)
     }
     n += wifi_json(b + n, 12288 - n);
     n += probe_json(b + n, 12288 - n, true);
-#if CONFIG_TONERELAY_AUDIO_TEST
     n += tidy_json(b + n, 12288 - n, true);
-#endif
     if (st == ST_ERROR || partial_error) {
         n += snprintf(b + n, 12288 - n, ",\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}", s_code[0] ? s_code : "usb_failed", s_err);
     } else {
@@ -2132,6 +2162,7 @@ void tonerelay_audcap_register(void *handle)
         s_rst_prev_have = true;
     }
     s_rst_magic = 0;
+#if CONFIG_TONERELAY_AUDIO_TEST
     if (s_sw_magic == SW_MAGIC) {
         s_tidy = s_sw[0];
         s_tidy_full = s_sw[1];
@@ -2140,6 +2171,7 @@ void tonerelay_audcap_register(void *handle)
     }
 #if CONFIG_TONERELAY_AUDIO_BOOT_PROBE
     s_boot_gate = s_boot_close; /* only a start-up check that closes holds clients back */
+#endif
 #endif
     const httpd_uri_t record = {.uri = "/api/audio/record", .method = HTTP_POST, .handler = api_record};
     const httpd_uri_t astatus = {.uri = "/api/audio/status", .method = HTTP_GET, .handler = api_status};

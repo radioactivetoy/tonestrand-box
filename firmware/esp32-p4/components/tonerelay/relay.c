@@ -249,7 +249,7 @@ static void detach(void)
     crumb(23);
     s_fd = -1;
     ESP_LOGI(TAG, "client gone; pedal released (no session close sent)");
-#if CONFIG_TONERELAY_AUDIO_TEST
+#if CONFIG_TONERELAY_AUDIO
     tonerelay_audcap_session_ended();
 #endif
 }
@@ -409,7 +409,7 @@ static esp_err_t raw_handler(httpd_req_t *req)
         }
         xSemaphoreGive(s_mu);
 
-#if CONFIG_TONERELAY_AUDIO_TEST
+#if CONFIG_TONERELAY_AUDIO
         tonerelay_audcap_yield(3000); /* a running tidy of the pedal gives way instead of refusing the client */
 #endif
         if (helix_usb_claimed()) {
