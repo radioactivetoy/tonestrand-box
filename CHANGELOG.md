@@ -2,7 +2,7 @@
 
 Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helrig-box) (see [PROVENANCE.md](PROVENANCE.md)). Dates are 2026.
 
-## 1.4.0 (unreleased): the Box can record the pedal's audio
+## 1.4.0 (26 Dec 2026): the Box can record the pedal's audio
 
 - New: `/api/audio/*` (docs: `firmware/docs/audio-capture-protocol.md`). ToneStrand can ask the Box to record up to 10 s of the HX Stomp's USB audio, fetch it over Wi-Fi in pieces (also while the recording runs) and, for a measurement, play a test sweep into the pedal's USB input (hard limit -24 dBFS). `/api/relay` reports the capability as `audio` (`version` 1, `revision` 2).
 - The audio samples are decoded as the top three bytes of each 4-byte slot, the same way for live pieces, the whole clip and the levels (quiet clips used to read as loud noise in earlier test builds).

@@ -1,6 +1,6 @@
 # Status: what is tested and what is not
 
-Last updated 23 Nov 2026 (release 1.3.0). "Verified" means we did it on our board (one Waveshare ESP32-P4-NANO). "Inherited" means the Helrig Box project reports it and we have not repeated it on this fork.
+Last updated 26 Dec 2026 (release 1.4.0). "Verified" means we did it on our board (one Waveshare ESP32-P4-NANO). "Inherited" means the Helrig Box project reports it and we have not repeated it on this fork.
 
 ## Verified on this fork
 
@@ -22,6 +22,7 @@ Last updated 23 Nov 2026 (release 1.3.0). "Verified" means we did it on our boar
 | HX Stomp plugged into the box, edited from ToneStrand over Wi-Fi (18 Nov 2026) | Connects, the test page passes, live editing works |
 | ToneStrand finds and pairs the box by itself | Works (discovery can take several seconds) |
 | Release build on stable Rust 1.100.0 and `esp-idf-sys` 0.38.1, flashed with `espflash` (23 Nov 2026, 1.3.0) | Clean boot, C6 2.12.13, joins Wi-Fi, Bluetooth advertises, web API answers, works with the pedal |
+| Release build 1.4.0 with audio recording (26 Dec 2026), flashed with `espflash` (app only, no erase) | Boots, `/api/relay` reports `audio` revision 2, pedal answers after the Box is power-cycled, Wi-Fi stable (0 drops), recording, live fetch and the sweep work with ToneStrand 1.2.0. Known issue: after a restart or update the pedal's editing channel can stop answering until the Box is power-cycled |
 
 ## Not tested yet
 
