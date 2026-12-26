@@ -28,7 +28,7 @@ BIN="target/riscv32imafc-esp-espidf/$KIND/hxbridge-p4"
 espflash flash -p "$PORT" --chip esp32p4 --partition-table partitions.csv --partition-table-offset 0x8000 "$BIN"
 # Which of the two app slots runs is recorded in otadata. A flash by cable puts the new app in the first slot, so the record is blanked,
 # otherwise a Box that had been updated over Wi-Fi would keep starting the old version from the second slot.
-espflash erase-region -p "$PORT" --chip esp32p4 0xc10000 0x2000
+espflash erase-region -p "$PORT" --chip esp32p4 0x810000 0x2000
 if [[ $FRESH -eq 1 ]]; then
   scripts/provision.sh -p "$PORT"
 fi

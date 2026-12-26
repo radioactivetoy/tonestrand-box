@@ -30,7 +30,7 @@ On Linux or macOS from the repository, `scripts/flash.sh -p <port>` does the sam
 
 4. Power-cycle the board, then continue with [Setting up a ToneStrand Box](setup.md). After an update, if ToneStrand cannot connect to the pedal ("did not answer the opening handshake"), switch the box's power off for about 10 seconds and on again, with the pedal's USB cable left in.
 
-Flashing over a box you already set up keeps its Wi-Fi networks and pairings, unless you use `--fresh`.
+Flashing over a box you already set up keeps its Wi-Fi networks and pairings, unless you use `--fresh`. `scripts/flash.sh` and the web installer also blank the record of which of the two app slots runs (otadata, 0x810000, 8 KB), so a cable update always starts the version you just flashed. If you flash by hand with `espflash`, run `espflash erase-region -p <port> 0x810000 0x2000` after it. A Box that is moved from release 1.4.2 or older to the layout with two slots loses its catalog (the Box's own editor's Line 6 files; ToneStrand does not use them): see [updates over Wi-Fi](dev/ota.md).
 
 ## Drivers
 

@@ -1,8 +1,9 @@
-# Name,   Type, SubType, Offset,   Size, Flags
-# Two app slots for updates over Wi-Fi (docs/dev/ota.md). The old layout had one 6 MB "factory" slot at 0x10000 and an 8 MB catalog.
-nvs,      data, nvs,     0x9000,   0x6000,
-phy_init, data, phy,     0xf000,   0x1000,
-ota_0,    app,  ota_0,   0x10000,  0x600000,
-ota_1,    app,  ota_1,   0x610000, 0x600000,
-otadata,  data, ota,     0xc10000, 0x2000,
-catalog,  data, littlefs, 0xc20000, 0x3e0000,
+# Name,   Type, SubType,  Offset,   Size, Flags
+# Two app slots for updates over Wi-Fi (docs/dev/ota.md). The old layout had one 6 MB "factory" slot at 0x10000 and an 8 MB catalog at 0x610000.
+# The app is 3.3 MB (the .elf is far bigger: it carries debug information), so 4 MB per slot leaves room to grow.
+nvs,      data, nvs,      0x9000,   0x6000,
+phy_init, data, phy,      0xf000,   0x1000,
+ota_0,    app,  ota_0,    0x10000,  0x400000,
+ota_1,    app,  ota_1,    0x410000, 0x400000,
+otadata,  data, ota,      0x810000, 0x2000,
+catalog,  data, littlefs, 0x820000, 0x7e0000,

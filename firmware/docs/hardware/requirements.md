@@ -39,7 +39,7 @@ The Helix accepts **one USB host at a time**. Unplug HX Edit before using this g
 
 - ESP32-P4 HP clock 360 MHz capable (firmware default).
 - In-package or onboard PSRAM (NANO: 32 MB). Firmware uses SPIRAM malloc. USB DMA buffers stay in **internal RAM** (`CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM` is unset). That is a firmware/layout-of-SRAM issue, not a reason to omit PSRAM.
-- 16 MB NOR flash mapped as: NVS, phy, 6 MB factory app, 8 MB LittleFS catalog (`esp32-p4/partitions.csv`).
+- 16 MB NOR flash mapped as: NVS, phy, two 4 MB app slots (updates over Wi-Fi), ~8 MB LittleFS catalog (`esp32-p4/partitions.csv`).
 
 ### Debug and programming (shall)
 
