@@ -87,7 +87,7 @@ int main(void)
         assert(memcmp(live, whole, sizeof(live)) == 0);
         free(buf);
     }
-    {   /* the single-pass levels equal the sample-by-sample reference exactly, for every alignment */
+    {   /* the integer single-pass levels equal the sample-by-sample reference (peak exactly, rms within 0.005 dB), for every alignment */
         enum { N4 = 3000, NCH4 = 8 };
         uint8_t *buf = malloc((size_t)N4 * NCH4 * 4);
         assert(buf);
@@ -114,8 +114,8 @@ int main(void)
                     }
                     sum += v * v;
                 }
-                assert(lv[ch].peak_db == 20.0 * log10(peak));
-                assert(lv[ch].rms_db == 20.0 * log10(sqrt(sum / N4)));
+                assert(fabs(lv[ch].peak_db - 20.0 * log10(peak)) < 1e-9);
+                assert(fabs(lv[ch].rms_db - 20.0 * log10(sqrt(sum / N4))) < 0.005);
                 assert(lv[ch].clipped == clip);
             }
         }

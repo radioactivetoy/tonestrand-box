@@ -135,36 +135,42 @@ int32_t audcap_sample(const uint8_t *data, uint32_t nch, uint32_t i, uint32_t ch
 
 #define LV_MAX_CH 16
 
-/* One pass over the buffer, frame by frame: the old version walked the whole 15 MB once per channel (eight times, each time touching every
- * cache line of the slow external RAM), which took about 6 s per 10 s of audio. Each channel's sums are added in the same order as
- * before, so the results are identical. */
+/* One pass over the buffer, frame by frame, in integers. The ESP32-P4 has a single-precision FPU only, so every double operation per
+ * sample is done in software: with doubles the pass took about 4.4 s for 10 s of audio, with integers it is a small fraction of that.
+ * The sum of squares uses the top 20 bits of each sample (below -120 dBFS), squared into 40 bits and added in 64 bits (480000 frames
+ * of squares stay below 2^60), so the rms is within a few thousandths of a dB of the exact figure. The dB values are made once per channel. */
 void audcap_levels(const uint8_t *data, uint32_t frames, uint32_t nch, audcap_align_t a, audcap_level_t *out)
 {
-    double peak[LV_MAX_CH] = {0}, sum[LV_MAX_CH] = {0};
+    uint32_t peak[LV_MAX_CH] = {0};
+    int64_t sum[LV_MAX_CH] = {0};
     uint32_t clipped[LV_MAX_CH] = {0};
     if (nch > LV_MAX_CH) {
         nch = LV_MAX_CH;
     }
     const unsigned sh = a == AUDCAP_ALIGN_RIGHT ? 8 : 0;
+    const uint32_t clip_at = 2145336164u; /* 0.999 of 2^31, rounded up */
     for (uint32_t i = 0; i < frames; i++) {
         const uint8_t *row = data + (size_t)i * nch * 4;
         for (uint32_t ch = 0; ch < nch; ch++) {
             uint32_t w;
             memcpy(&w, row + (size_t)ch * 4, 4); /* little endian, as the pedal sends it */
-            double v = (double)(int32_t)(w << sh) / 2147483648.0;
-            double m = v < 0 ? -v : v;
+            int32_t v = (int32_t)(w << sh);
+            uint32_t m = v < 0 ? (uint32_t)0 - (uint32_t)v : (uint32_t)v; /* -2^31 gives 2^31 */
             if (m > peak[ch]) {
                 peak[ch] = m;
             }
-            if (m >= 0.999) {
+            if (m >= clip_at) {
                 clipped[ch]++;
             }
-            sum[ch] += v * v;
+            int32_t t = v >> 12;
+            sum[ch] += (int64_t)t * t;
         }
     }
     for (uint32_t ch = 0; ch < nch; ch++) {
-        out[ch].peak_db = peak[ch] > 0 ? 20.0 * log10(peak[ch]) : -200.0;
-        double rms = frames ? sqrt(sum[ch] / frames) : 0;
+        double pk = (double)peak[ch] / 2147483648.0;
+        out[ch].peak_db = pk > 0 ? 20.0 * log10(pk) : -200.0;
+        double ms = frames ? (double)sum[ch] / (double)frames / (524288.0 * 524288.0) : 0; /* the samples were scaled by 2^-12 of 2^31 */
+        double rms = sqrt(ms);
         out[ch].rms_db = rms > 0 ? 20.0 * log10(rms) : -200.0;
         out[ch].clipped = clipped[ch];
     }
