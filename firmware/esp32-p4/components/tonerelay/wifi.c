@@ -625,6 +625,23 @@ void tonerelay_wifi_start(void)
     start_mdns();
 }
 
+/* The last scan's reply. A scan takes the radio off the box's own network for a few seconds, and the device that asked can lose its
+ * connection before the reply gets out (a PC often does). The scan still finishes here, so the client asks again for the finished
+ * reply once it is back (`wifi_scan_last`); `seq` says whether it is a new one. */
+static char s_scan_cache[4096];
+static uint32_t s_scan_seq;
+
+int tonerelay_wifi_scan_last_json(char *buf, size_t len)
+{
+    if (!buf || len < 64) {
+        return -1;
+    }
+    if (s_scan_seq == 0) {
+        return snprintf(buf, len, "{\"ok\":true,\"op\":\"wifi_scan\",\"seq\":0,\"aps\":[]}");
+    }
+    return snprintf(buf, len, "%s", s_scan_cache);
+}
+
 int tonerelay_wifi_scan_json(char *buf, size_t len)
 {
     if (!buf || len < 32) {
@@ -654,7 +671,7 @@ int tonerelay_wifi_scan_json(char *buf, size_t len)
     }
 
     size_t o = 0;
-    o += (size_t)snprintf(buf + o, len - o, "{\"ok\":true,\"op\":\"wifi_scan\",\"aps\":[");
+    o += (size_t)snprintf(buf + o, len - o, "{\"ok\":true,\"op\":\"wifi_scan\",\"seq\":%u,\"aps\":[", (unsigned)(s_scan_seq + 1));
     bool first = true;
     for (uint16_t i = 0; i < got && o + 80 < len; i++) {
         if (recs[i].ssid[0] == 0) {
@@ -675,6 +692,10 @@ int tonerelay_wifi_scan_json(char *buf, size_t len)
         first = false;
     }
     o += (size_t)snprintf(buf + o, len - o, "]}");
+    if (o < len && o < sizeof(s_scan_cache)) {
+        memcpy(s_scan_cache, buf, o + 1);
+        s_scan_seq++;
+    }
     return (int)o;
 }
 

@@ -39,6 +39,7 @@
   <section id="setup" hidden>
     <p>Pick your Wi-Fi network. The box only works on 2.4&nbsp;GHz, so a 5&nbsp;GHz network will not be in the list.</p>
     <select id="net" aria-label="Wi-Fi network"></select>
+    <input id="manual" type="text" placeholder="or type the network name" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Network name, if it is not in the list">
     <input id="pass" type="password" placeholder="Wi-Fi password" autocomplete="off" autocapitalize="off" spellcheck="false">
     <button id="join">Connect</button>
     <button id="scan" class="quiet">Scan again</button>
@@ -117,29 +118,52 @@ function show(which) {
 
 let direct = false
 
+function showNetworks(j) {
+  const seen = new Set()
+  const list = (j.aps || []).filter((a) => a.ssid && !seen.has(a.ssid) && seen.add(a.ssid))
+  $('net').replaceChildren(
+    ...list.map((a) => {
+      const o = document.createElement('option')
+      o.value = a.ssid
+      o.textContent = a.ssid + (a.auth === 'open' ? ' (open)' : '')
+      return o
+    }),
+  )
+  $('msg').textContent = list.length ? '' : 'No 2.4 GHz networks found. Move the box closer to your router and look again, or type the name below.'
+}
+
+// While the box scans, its radio leaves its own network for a few seconds, and the device that asked (a PC, often) can lose the
+// connection before the answer arrives. The box finishes the scan anyway and keeps the result: ask for it once the device is back.
 async function scan() {
   if (direct) return
   $('scan').disabled = true
   $('msg').textContent = 'Looking for networks...'
+  let before = 0
+  try {
+    before = (await api({ op: 'wifi_scan_last' })).seq || 0
+  } catch (e) {
+    // Not answered: the scan below says so.
+  }
   try {
     const j = await apiSetup({ op: 'wifi_scan' }, $('msg'))
-    if (j.error === 'unauthorized') {
-      $('scan').disabled = false
-      return
-    }
-    const seen = new Set()
-    const list = (j.aps || []).filter((a) => a.ssid && !seen.has(a.ssid) && seen.add(a.ssid))
-    $('net').replaceChildren(
-      ...list.map((a) => {
-        const o = document.createElement('option')
-        o.value = a.ssid
-        o.textContent = a.ssid + (a.auth === 'open' ? ' (open)' : '')
-        return o
-      }),
-    )
-    $('msg').textContent = list.length ? '' : 'No 2.4 GHz networks found. Move the box closer to your router and look again.'
+    if (j.error !== 'unauthorized') showNetworks(j)
   } catch (e) {
-    $('msg').textContent = 'The box did not answer. Try again.'
+    $('msg').textContent = 'The connection dropped while the box looked for networks. That is normal. Waiting for it to come back...'
+    for (let i = 0; i < 30; i++) {
+      await wait(2000)
+      try {
+        const j = await api({ op: 'wifi_scan_last' })
+        if ((j.seq || 0) > before) {
+          showNetworks(j)
+          $('scan').disabled = false
+          return
+        }
+      } catch (e2) {
+        // Still off the box's network.
+      }
+    }
+    $('msg').textContent =
+      "The box did not answer. Check that this device is on the box's own network, then press Scan again, or type the name of your Wi-Fi below."
   }
   $('scan').disabled = false
 }
@@ -191,7 +215,7 @@ async function status() {
 }
 
 async function join() {
-  const ssid = $('net').value
+  const ssid = $('manual').value.trim() || $('net').value
   if (!ssid) return
   $('join').disabled = true
   $('msg').textContent = 'Connecting...'
