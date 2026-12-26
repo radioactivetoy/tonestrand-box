@@ -12,7 +12,7 @@ Last updated 26 Dec 2026 (release 1.4.2). "Verified" means we did it on our boar
 | C6 co-processor firmware after boot | 2.12.13 (host side 2.12.0) |
 | Wi-Fi scan | Lists networks (it was empty before the fix) |
 | Join a home 2.4 GHz network | Works; the box answers on the LAN |
-| Bluetooth LE | Advertises |
+| Bluetooth LE | Off by default (switch, saved in the box; no stack started while off); advertises when switched on, and Wi-Fi gets slower (one run: ping 7 ms off, 48 ms on) |
 | Direct mode (BOOT held 2 to 4 s) with a secured own network (18 Nov 2026, 0.2.1) | Windows joins `ToneStrand Box e7f7c4` with the password, ToneStrand connects to the HX Stomp through the box, the test page passes and live editing works with no router. A first test (0.2.0) dropped the connection while the setup page was open, because it scanned for Wi-Fi; fixed in 0.2.1 |
 | Setting the box's network password from the setup page | Works |
 | Box's own network with the router off, held for several minutes of editing; box rejoins the router when the client leaves; setup page scan (0.3.0) | Works |
@@ -51,7 +51,7 @@ Found in a code review of the changes and of the inherited firmware, 18 Nov 2026
 - **The box's Wi-Fi settings were not protected (up to 1.4.0, fixed in 1.4.1).** The setup commands (`wifi_join`, `wifi_forget`, `wifi_ap_password`, `wifi_scan` through `/api/cmd`) answered to anyone who could reach the box, and so did the catalog upload and `/ws`. From 1.4.1 they need the pairing token, except for a device on the box's own network, which may set up Wi-Fi once that network has a password (the first step of setup now). Tested on our board with a build of this code (a refused `wifi_forget` from the home network, first setup after a factory reset, a scan that drops the PC, pairing). Details: `firmware/docs/raw-relay-protocol.md`, section 12.
 - **The setup page sends passwords in plain HTTP.** Both the home Wi-Fi password you type there and the box's own network password travel unencrypted on the network you are on.
 - **No encryption of the editing traffic.** Same as upstream: pairing proves who may connect, it does not encrypt.
-- **Bluetooth MIDI has no pairing window** (upstream): anyone in range can pair with the box. The link is encrypted once paired.
+- **Bluetooth MIDI has no pairing window** (upstream; it is off by default): while switched on, anyone in range can pair with the box. The link is encrypted once paired.
 - **Faster flashing from the page stalls** on this board (see above); the page stays at 115200.
 
 ## Planned

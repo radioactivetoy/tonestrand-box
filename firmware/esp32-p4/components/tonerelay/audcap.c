@@ -51,6 +51,10 @@
 #define SIG_TO_HZ 14000.0
 #define SIG_MIN_SECONDS 6        /* 1 s silence, 4 s sweep, 1 s silence */
 #define SIG_DEADMAN_US 6000000   /* no authorised request for this long: the signal is muted */
+/* The live level meter (docs/audio-capture-protocol.md, revision 3): no clip is kept, 100 ms blocks of peak and level per kept channel. */
+#define METER_BLOCK_FRAMES 4800
+#define METER_MAX_SECONDS 1800   /* a meter that nobody stops ends by itself after half an hour */
+#define METER_DEADMAN_US 6000000 /* ... and when the app has not asked for 6 s */
 
 typedef struct {
     bool found;
@@ -98,6 +102,15 @@ static uint32_t s_align_low, s_align_top;
 #endif
 static audcap_level_t s_lv[NCH_MAX];
 static uint32_t s_nch;
+/* Which channels the next recording keeps (docs/audio-capture-protocol.md, revision 3): bit 0 is channel 1. Everything (0xFF) unless the client asks. */
+static uint32_t s_want_mask = 0xFF;
+static bool s_want_levels = true;  /* the Box's own level measurement over the whole clip; a client that measures itself can switch it off */
+static uint8_t s_sel[NCH_MAX];     /* the channels kept, as indexes of the pedal's frame, ascending */
+static uint32_t s_nsel;            /* how many of them */
+static bool s_sel_active;          /* fewer channels than the pedal sends are kept: the store's frame is s_nsel slots, not all of them */
+static uint32_t s_nlv;             /* entries of s_lv in use */
+static bool s_meter_on;            /* this run is the live meter, not a clip */
+static audcap_meter_t s_meter;
 static volatile bool s_probe_busy; /* the editing-channel probe has the pedal (see run_probe) */
 
 static uint32_t s_wall_ms;
@@ -449,6 +462,7 @@ static void in_cb(usb_transfer_t *x)
         return;
     }
     uint32_t fb = (uint32_t)s_rec.nch * s_rec.slot;
+    const bool sel = s_sel_active;
     for (int i = 0; i < x->num_isoc_packets; i++) {
         const usb_isoc_packet_desc_t *d = &x->isoc_packet_desc[i];
         bool ok = d->status == USB_TRANSFER_STATUS_COMPLETED;
@@ -458,7 +472,13 @@ static void in_cb(usb_transfer_t *x)
         uint32_t n = ok ? (uint32_t)d->actual_num_bytes : 0;
         audcap_stats_packet(&s_stats, ok, n, fb);
         if (n) {
-            audcap_store_append(&s_store, x->data_buffer + (size_t)i * s_rec.mps, n);
+            if (s_meter_on) {
+                audcap_meter_feed(&s_meter, x->data_buffer + (size_t)i * s_rec.mps, n, fb);
+            } else if (sel) {
+                audcap_store_append_sel(&s_store, x->data_buffer + (size_t)i * s_rec.mps, n, fb, s_sel, s_nsel);
+            } else {
+                audcap_store_append(&s_store, x->data_buffer + (size_t)i * s_rec.mps, n);
+            }
         }
         s_mirror[i] = (uint16_t)n;
     }
@@ -564,6 +584,8 @@ static void run_task(void *arg)
     audcap_stats_reset(&s_stats);
     s_store.frames = 0; /* a failed start must not show the previous recording */
     s_nch = 0;
+    s_nlv = 0;
+    s_sel_active = false;
     s_err[0] = 0;
     s_code = "";
     bool claimed_rec = false, claimed_play = false, claimed_ctl = false;
@@ -600,10 +622,29 @@ static void run_task(void *arg)
     /* memory for the frames */
     heap_caps_free(s_store.data);
     memset(&s_store, 0, sizeof(s_store));
-    s_store.frame_bytes = fb;
+    s_nsel = 0;
+    for (uint32_t c = 0; c < s_nch; c++) {
+        if (s_want_mask & (1u << c)) {
+            s_sel[s_nsel++] = (uint8_t)c;
+        }
+    }
+    /* none of the asked-for channels exist (a pedal with fewer channels): keep all, the client sees which in status "channels" */
+    s_sel_active = s_nsel > 0 && s_nsel < s_nch && s_nch == s_rec.nch;
+    s_store.frame_bytes = s_sel_active ? s_nsel * 4 : fb;
     s_store.cap_frames = s_seconds * RATE;
-    s_store.data = heap_caps_malloc((size_t)s_store.cap_frames * fb, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_store.data) {
+    if (s_meter_on) { /* the meter keeps no audio: it measures the channels asked for (all if none of them exist) as the frames arrive */
+        if (!s_sel_active) {
+            s_nsel = s_nch;
+            for (uint32_t c = 0; c < s_nch; c++) {
+                s_sel[c] = (uint8_t)c;
+            }
+        }
+        audcap_meter_init(&s_meter, METER_BLOCK_FRAMES, s_sel, s_nsel);
+        s_store.cap_frames = 0;
+    } else {
+        s_store.data = heap_caps_malloc((size_t)s_store.cap_frames * s_store.frame_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (!s_meter_on && !s_store.data) {
         fail("no_memory", "not enough memory for the recording");
         goto out;
     }
@@ -726,6 +767,9 @@ static void run_task(void *arg)
         if (s_stats.frames >= (uint64_t)s_seconds * RATE) {
             break;
         }
+        if (s_meter_on && esp_timer_get_time() - s_last_auth_us > METER_DEADMAN_US) {
+            break; /* nobody is watching the meter any more */
+        }
         if (s_stats.good == 0 && el > NO_AUDIO_MS) {
             why_code = s_stats.bad > s_stats.zero_len ? "usb_failed" : "pedal_no_audio";
             why = s_stats.bad > s_stats.zero_len
@@ -796,10 +840,17 @@ static void run_task(void *arg)
         /* A whole extra pass over the clip in PSRAM, for the bench status only: the recording is always decoded as DECODE_ALIGN */
         s_align = audcap_detect_align(s_store.data, s_store.frames, s_rec.nch, &s_align_low, &s_align_top);
 #endif
-        audcap_levels(s_store.data, s_store.frames, s_nch, DECODE_ALIGN, s_lv);
+        if (s_want_levels) {
+            s_nlv = s_sel_active ? s_nsel : s_nch;
+            audcap_levels(s_store.data, s_store.frames, s_nlv, DECODE_ALIGN, s_lv);
+        }
     }
     s_levels_ms = (uint32_t)((esp_timer_get_time() - t_lv) / 1000);
-    if (why) {
+    if (s_meter_on && !s_gone && (!why || s_user_stop)) { /* a meter that was stopped, or ran out of time, ended as it should */
+        s_code = "";
+        s_err[0] = 0;
+        s_state = ST_IDLE;
+    } else if (why) {
         s_code = why_code;
         set_err(why);
         s_state = s_store.frames > 0 ? ST_DONE : ST_ERROR;
@@ -891,7 +942,7 @@ static esp_err_t reply(httpd_req_t *req, const char *status, const char *body)
 
 static int query_int(httpd_req_t *req, const char *key, int def)
 {
-    char q[64], v[16];
+    char q[128], v[16];
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, key, v, sizeof(v)) == ESP_OK) {
         return atoi(v);
     }
@@ -899,7 +950,7 @@ static int query_int(httpd_req_t *req, const char *key, int def)
 }
 
 /* Starts a recording. Returns NULL, or the HTTP status of the refusal with its error code and message. */
-static const char *begin(uint32_t secs, bool play, int clock, bool recfirst, uint32_t settle, const char **code, const char **msg)
+static const char *begin(uint32_t secs, bool play, int clock, bool recfirst, uint32_t settle, bool meter, const char **code, const char **msg)
 {
     if (s_leaked) {
         *code = "restart_needed";
@@ -917,6 +968,7 @@ static const char *begin(uint32_t secs, bool play, int clock, bool recfirst, uin
         return "409 Conflict";
     }
     s_seconds = secs;
+    s_meter_on = meter;
     s_play_on = play;
     s_clock_mode = clock;
     s_rec_first = recfirst;
@@ -950,6 +1002,47 @@ static int wifi_json(char *out, size_t cap)
                     (unsigned long)(esp_timer_get_time() / 1000000));
 }
 
+/* Where channel `ch` (index from 0) sits in a stored frame, or -1 when this recording did not keep it. */
+static int stored_idx(uint32_t ch)
+{
+    if (!s_sel_active) {
+        return ch < s_nch ? (int)ch : -1;
+    }
+    for (uint32_t k = 0; k < s_nsel; k++) {
+        if (s_sel[k] == ch) {
+            return (int)k;
+        }
+    }
+    return -1;
+}
+
+/* "pairs":[...],"channels":[...] of the current clip: the stereo pairs that can be fetched and the channels kept. */
+static const char *stored_json(char *out, size_t cap)
+{
+    if (!s_sel_active) { /* everything the pedal sends, as before revision 3 */
+        snprintf(out, cap, "\"pairs\":[\"12\",\"34\",\"56\",\"78\"],\"channels\":[1,2,3,4,5,6,7,8]");
+        return out;
+    }
+    int n = snprintf(out, cap, "\"pairs\":[");
+    bool first = true;
+    for (uint32_t ch = 0; ch < 8; ch += 2) {
+        if (stored_idx(ch) >= 0 && stored_idx(ch + 1) == stored_idx(ch) + 1) {
+            n += snprintf(out + n, cap - n, "%s\"%u%u\"", first ? "" : ",", (unsigned)ch + 1, (unsigned)ch + 2);
+            first = false;
+        }
+    }
+    n += snprintf(out + n, cap - n, "],\"channels\":[");
+    first = true;
+    for (uint32_t ch = 0; ch < 8; ch++) {
+        if (stored_idx(ch) >= 0) {
+            n += snprintf(out + n, cap - n, "%s%u", first ? "" : ",", (unsigned)ch + 1);
+            first = false;
+        }
+    }
+    snprintf(out + n, cap - n, "]");
+    return out;
+}
+
 static esp_err_t err_reply(httpd_req_t *req, const char *status, const char *code, const char *msg)
 {
     char out[200];
@@ -968,8 +1061,10 @@ static esp_err_t start_api(httpd_req_t *req)
     int settle = query_int(req, "settle", 0);
     settle = settle < 0 ? 0 : settle > 2000 ? 2000 : settle;
     const char *code, *msg;
+    s_want_mask = 0xFF; /* the bench build records and measures everything */
+    s_want_levels = true;
     const char *st = begin((uint32_t)secs, query_int(req, "play", 0) != 0, query_int(req, "clock", 0), query_int(req, "recfirst", 0) != 0,
-                           (uint32_t)settle, &code, &msg);
+                           (uint32_t)settle, false, &code, &msg);
     if (st) {
         return err_reply(req, st, code, msg);
     }
@@ -1121,7 +1216,7 @@ static esp_err_t status_api(httpd_req_t *req)
                           (unsigned long)(s->gap_at_frame[i] * 1000ULL / RATE), (unsigned long)s->gap_len[i]);
         }
         n += snprintf(b + n, 4096 - n, "],\"levels\":[");
-        for (uint32_t c = 0; c < s_nch && s_store.frames > 0; c++) {
+        for (uint32_t c = 0; c < s_nlv && s_store.frames > 0; c++) {
             char pk[16], rm[16];
             fmt_db(pk, sizeof(pk), s_lv[c].peak_db);
             fmt_db(rm, sizeof(rm), s_lv[c].rms_db);
@@ -1148,7 +1243,7 @@ static esp_err_t wav_api(httpd_req_t *req)
     }
     int pair = query_int(req, "pair", 12);
     uint32_t ch = pair == 12 ? 0 : pair == 34 ? 2 : pair == 56 ? 4 : pair == 78 ? 6 : 99;
-    if (ch + 1 >= s_nch) {
+    if (ch + 1 >= s_nch || s_sel_active) {
         return reply(req, "400 Bad Request", "{\"ok\":false,\"error\":\"pair must be 12, 34, 56 or 78\"}");
     }
     enum { CHUNK = 2048 };
@@ -1191,10 +1286,21 @@ static esp_err_t api_record(httpd_req_t *req)
     if (secs < 1 || secs > MAX_SECONDS) {
         return err_reply(req, "400 Bad Request", "bad_request", "seconds must be 1 to 10");
     }
-    char q[96], sig[16] = "none", lv[16] = "";
+    char q[128], sig[16] = "none", lv[16] = "", chs[12] = "", lvl[4] = "1";
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
         httpd_query_key_value(q, "signal", sig, sizeof(sig));
         httpd_query_key_value(q, "level_db", lv, sizeof(lv));
+        httpd_query_key_value(q, "channels", chs, sizeof(chs));
+        httpd_query_key_value(q, "levels", lvl, sizeof(lvl));
+    }
+    /* revision 3: `channels=1256` keeps only those channels (less memory and work, the same bytes for the ones asked for); `levels=0` leaves out the
+     * Box's own measurement over the whole clip. Both are left out by an older app, which gets everything as before. */
+    uint32_t want = 0xFF;
+    if (chs[0]) {
+        want = audcap_channel_mask(chs);
+        if (want == 0) {
+            return err_reply(req, "400 Bad Request", "bad_request", "channels must be digits 1 to 8, for example 1256");
+        }
     }
     bool sweep = strcmp(sig, "sweep") == 0;
     if (!sweep && strcmp(sig, "none") != 0) {
@@ -1216,10 +1322,12 @@ static esp_err_t api_record(httpd_req_t *req)
                                                                 : "a recording is running"); /* its signal settings stay as they are */
     }
     s_ctl_enabled = query_int(req, "drain", 1) != 0; /* diagnostic: drain=0 reproduces the stuck editing channel */
+    s_want_mask = want;
+    s_want_levels = lvl[0] != '0';
     s_sig_on = sweep;
     s_sig_db = db > SIG_MAX_DB ? SIG_MAX_DB : db;
     const char *code, *msg;
-    const char *st = begin((uint32_t)secs, true, 0, true, 0, &code, &msg); /* the start-up order that works on the HX Stomp */
+    const char *st = begin((uint32_t)secs, true, 0, true, 0, false, &code, &msg); /* the start-up order that works on the HX Stomp */
     if (st) {
         return err_reply(req, st, code, msg);
     }
@@ -1916,10 +2024,11 @@ static esp_err_t api_status(httpd_req_t *req)
         return err_reply(req, "500 Internal Server Error", "no_memory", "out of memory");
     }
     uint32_t frames = (st == ST_RUNNING) ? (uint32_t)s_stats.frames : s_store.data ? s_store.frames : 0;
+    char chlist[96];
     int n = snprintf(b, 12288,
                      "{\"ok\":true,\"version\":1,\"state\":\"%s\",\"id\":%lu,\"seconds\":%lu,\"rate\":%d,\"format\":\"s24le\","
-                     "\"frames\":%lu,\"pairs\":[\"12\",\"34\",\"56\",\"78\"]",
-                     state, (unsigned long)s_id, (unsigned long)s_seconds, RATE, (unsigned long)frames);
+                     "\"frames\":%lu,%s",
+                     state, (unsigned long)s_id, (unsigned long)s_seconds, RATE, (unsigned long)frames, stored_json(chlist, sizeof(chlist)));
     if ((st == ST_DONE || st == ST_ERROR) && s_ran && s_store.data && s_store.frames > 0) {
         const audcap_stats_t *a = &s_stats;
         uint32_t audio_ms = (uint32_t)(a->frames * 1000 / RATE);
@@ -1929,12 +2038,12 @@ static esp_err_t api_status(httpd_req_t *req)
                       (unsigned long)s_setup_ms, (unsigned long)s_stop_ms, (unsigned long)s_levels_ms,
                       (unsigned long)audio_ms, (unsigned long)s_wall_ms, (long)s_wall_ms - (long)audio_ms, (unsigned long)a->gap_events,
                       (unsigned long)a->max_gap_run * 125UL, s_edit_open ? "true" : "false", s_ctl_drain ? "true" : "false", (unsigned long)s_ctl_bytes);
-        for (uint32_t c = 0; c < s_nch; c++) {
+        for (uint32_t c = 0; c < s_nlv; c++) {
             char pk[16], rm[16];
             fmt_db(pk, sizeof(pk), s_lv[c].peak_db);
             fmt_db(rm, sizeof(rm), s_lv[c].rms_db);
             n += snprintf(b + n, 12288 - n, "%s{\"channel\":%lu,\"peak_db\":%s,\"rms_db\":%s,\"clipped\":%lu}", c ? "," : "",
-                          (unsigned long)(c + 1), pk, rm, (unsigned long)s_lv[c].clipped);
+                          (unsigned long)(s_sel_active ? s_sel[c] + 1 : c + 1), pk, rm, (unsigned long)s_lv[c].clipped);
         }
         n += snprintf(b + n, 12288 - n, "]");
     }
@@ -1970,8 +2079,8 @@ static esp_err_t api_chunk(httpd_req_t *req)
     bool live = s_state == ST_RUNNING;
     int id = query_int(req, "id", -1), pair = query_int(req, "pair", 0), offset = query_int(req, "offset", -1);
     int frames = query_int(req, "frames", 2048);
-    /* pair 12/34/56/78: stereo (6 bytes a frame); channel 1..7: that one channel alone (3 bytes a frame) */
-    bool mono = pair >= 1 && pair <= 7;
+    /* pair 12/34/56/78: stereo (6 bytes a frame); channel 1..8: that one channel alone (3 bytes a frame) */
+    bool mono = pair >= 1 && pair <= 8;
     uint32_t ch = mono ? (uint32_t)(pair - 1) : pair == 12 ? 0 : pair == 34 ? 2 : pair == 56 ? 4 : pair == 78 ? 6 : 99;
     if (live ? (!s_store.data || id != (int)s_id) : (!have_clip() || id != (int)s_id)) {
         return err_reply(req, "404 Not Found", "no_such_recording", "no recording with that id");
@@ -1987,8 +2096,9 @@ static esp_err_t api_chunk(httpd_req_t *req)
             return err_reply(req, "409 Conflict", "not_yet", "those frames are not recorded yet; ask again shortly");
         }
     }
-    if (ch + 1 >= s_nch || offset < 0 || offset > (int)avail || frames < 1 || frames > (int)(MAX_SECONDS * RATE)) {
-        return err_reply(req, "400 Bad Request", "bad_request", "pair 12/34/56/78 or channel 1..7, offset within the clip, frames 1 to the whole clip");
+    int si = ch < 8 ? stored_idx(ch) : -1; /* where it sits in a stored frame; a stereo pair needs both its channels kept */
+    if (si < 0 || (!mono && stored_idx(ch + 1) != si + 1) || offset < 0 || offset > (int)avail || frames < 1 || frames > (int)(MAX_SECONDS * RATE)) {
+        return err_reply(req, "400 Bad Request", "bad_request", "pair 12/34/56/78 or channel 1..8 (kept in this recording), offset within the clip, frames 1 to the whole clip");
     }
     uint32_t n = avail - (uint32_t)offset;
     if (n > (uint32_t)frames) {
@@ -2019,13 +2129,12 @@ static esp_err_t api_chunk(httpd_req_t *req)
     esp_err_t e = ESP_OK;
     for (uint32_t done = 0; done < n && e == ESP_OK;) {
         uint32_t k = n - done > 2048 ? 2048 : n - done;
-        audcap_pair_chunk24(buf, s_store.data, (uint32_t)offset + done, k, s_rec.nch, ch, align);
-        size_t len = k * 6;
+        const uint32_t stride = s_sel_active ? s_nsel : (uint32_t)s_rec.nch;
+        size_t len = k * (mono ? 3 : 6);
         if (mono) {
-            for (uint32_t i = 0; i < k; i++) {
-                memcpy(buf + i * 3, buf + i * 6, 3);
-            }
-            len = k * 3;
+            audcap_mono_chunk24(buf, s_store.data, (uint32_t)offset + done, k, stride, (uint32_t)si, align);
+        } else {
+            audcap_pair_chunk24(buf, s_store.data, (uint32_t)offset + done, k, stride, (uint32_t)si, align);
         }
         e = httpd_resp_send_chunk(req, (const char *)buf, (ssize_t)len);
         done += k;
@@ -2034,6 +2143,93 @@ static esp_err_t api_chunk(httpd_req_t *req)
         e = httpd_resp_send_chunk(req, NULL, 0);
     }
     heap_caps_free(buf);
+    return e;
+}
+
+/* POST /api/audio/meter?channels=1256: starts the live level meter (no clip). GET /api/audio/meter?id=N&since=S: the finished 100 ms blocks from
+ * number S on. Every authorised request keeps it going; it ends by POST /api/audio/stop, after 6 s without a request, or after 30 minutes. */
+static esp_err_t api_meter_start(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
+    }
+    char q[64], chs[12] = "";
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        httpd_query_key_value(q, "channels", chs, sizeof(chs));
+    }
+    uint32_t want = 0xFF;
+    if (chs[0] && (want = audcap_channel_mask(chs)) == 0) {
+        return err_reply(req, "400 Bad Request", "bad_request", "channels must be digits 1 to 8, for example 1256");
+    }
+    if (s_state == ST_RUNNING || s_probe_busy) {
+        return err_reply(req, "409 Conflict", "busy", s_probe_busy ? "the editing channel is being checked, try again in a few seconds"
+                                                                : "a recording or the meter is running");
+    }
+    s_ctl_enabled = true;
+    s_want_mask = want;
+    s_want_levels = false;
+    s_sig_on = false;
+    const char *code, *msg;
+    const char *st = begin(METER_MAX_SECONDS, true, 0, true, 0, true, &code, &msg);
+    if (st) {
+        return err_reply(req, st, code, msg);
+    }
+    char out[80];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"id\":%lu,\"block_ms\":%d}", (unsigned long)s_id, METER_BLOCK_FRAMES * 1000 / RATE);
+    return reply(req, "200 OK", out);
+}
+
+static esp_err_t api_meter_get(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
+    }
+    int id = query_int(req, "id", -1), since = query_int(req, "since", 0);
+    if (!s_meter_on || id != (int)s_id || since < 0) {
+        return err_reply(req, "404 Not Found", "no_such_recording", "no meter with that id");
+    }
+    enum { MAXB = 16 };
+    audcap_meter_block_t blk[MAXB];
+    uint32_t lost = 0;
+    state_t st = s_state;
+    uint32_t got = s_state == ST_IDLE || st == ST_RUNNING || st == ST_ERROR ? audcap_meter_read(&s_meter, (uint32_t)since, blk, MAXB, &lost) : 0;
+    char *b = heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!b) {
+        return err_reply(req, "500 Internal Server Error", "no_memory", "out of memory");
+    }
+    uint32_t nsel = s_meter.nsel;
+    int n = snprintf(b, 4096, "{\"ok\":true,\"id\":%lu,\"running\":%s,\"block_ms\":%d,\"seq\":%lu,\"lost\":%lu,\"channels\":[", (unsigned long)s_id,
+                     st == ST_RUNNING ? "true" : "false", METER_BLOCK_FRAMES * 1000 / RATE, (unsigned long)s_meter.done, (unsigned long)lost);
+    for (uint32_t k = 0; k < nsel; k++) {
+        n += snprintf(b + n, 4096 - n, "%s%u", k ? "," : "", (unsigned)s_meter.sel[k] + 1);
+    }
+    n += snprintf(b + n, 4096 - n, "],\"blocks\":[");
+    for (uint32_t i = 0; i < got; i++) {
+        n += snprintf(b + n, 4096 - n, "%s{\"seq\":%lu,\"peak\":[", i ? "," : "", (unsigned long)blk[i].seq);
+        for (uint32_t k = 0; k < nsel; k++) {
+            double pk, rm;
+            char t[16];
+            audcap_meter_db(&blk[i], k, &pk, &rm);
+            fmt_db(t, sizeof(t), pk);
+            n += snprintf(b + n, 4096 - n, "%s%s", k ? "," : "", t);
+        }
+        n += snprintf(b + n, 4096 - n, "],\"rms\":[");
+        for (uint32_t k = 0; k < nsel; k++) {
+            double pk, rm;
+            char t[16];
+            audcap_meter_db(&blk[i], k, &pk, &rm);
+            fmt_db(t, sizeof(t), rm);
+            n += snprintf(b + n, 4096 - n, "%s%s", k ? "," : "", t);
+        }
+        n += snprintf(b + n, 4096 - n, "]}");
+    }
+    if (st == ST_ERROR) {
+        n += snprintf(b + n, 4096 - n, "],\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}", s_code[0] ? s_code : "usb_failed", s_err);
+    } else {
+        n += snprintf(b + n, 4096 - n, "],\"error\":null}");
+    }
+    esp_err_t e = reply(req, "200 OK", b);
+    heap_caps_free(b);
     return e;
 }
 
@@ -2188,6 +2384,10 @@ void tonerelay_audcap_register(void *handle)
     httpd_register_uri_handler(srv, &discard);
     const httpd_uri_t astop = {.uri = "/api/audio/stop", .method = HTTP_POST, .handler = api_stop};
     httpd_register_uri_handler(srv, &astop);
+    const httpd_uri_t meter_start = {.uri = "/api/audio/meter", .method = HTTP_POST, .handler = api_meter_start};
+    const httpd_uri_t meter_get = {.uri = "/api/audio/meter", .method = HTTP_GET, .handler = api_meter_get};
+    httpd_register_uri_handler(srv, &meter_start);
+    httpd_register_uri_handler(srv, &meter_get);
 #if CONFIG_TONERELAY_AUDIO_TEST
     const httpd_uri_t ureset = {.uri = "/api/audio/usb_reset", .method = HTTP_POST, .handler = api_usb_reset};
     httpd_register_uri_handler(srv, &ureset);

@@ -213,5 +213,99 @@ int main(void)
         free(rnd);
     }
 
+    /* channel selection: "1256" keeps four of eight channels, and every decoder gives the same bytes as on the full store */
+    {
+        assert(audcap_channel_mask("1256") == 0x33 && audcap_channel_mask("8") == 0x80 && audcap_channel_mask("65215") == 0x33);
+        assert(audcap_channel_mask("") == 0 && audcap_channel_mask("9") == 0 && audcap_channel_mask("12a") == 0 && audcap_channel_mask("0") == 0 &&
+               audcap_channel_mask("123456789") == 0 && audcap_channel_mask(NULL) == 0);
+        enum { NF = 700 };
+        uint8_t *full = malloc((size_t)NF * 8 * 4), *part = malloc((size_t)NF * 4 * 4);
+        srand(11);
+        for (size_t k = 0; k < (size_t)NF * 8 * 4; k++) full[k] = (uint8_t)rand();
+        static const uint8_t sel[4] = {0, 1, 4, 5};
+        audcap_store_t sp = {.data = part, .cap_frames = NF, .frames = 0, .frame_bytes = 16};
+        /* fed in packets of 7 frames, each with 5 stray bytes after the last whole frame */
+        uint32_t fed = 0;
+        while (fed < NF) {
+            uint32_t k = NF - fed < 7 ? NF - fed : 7;
+            assert(audcap_store_append_sel(&sp, full + (size_t)fed * 32, k * 32 + 5, 32, sel, 4) == k);
+            fed += k;
+        }
+        assert(sp.frames == NF && sp.full);
+        assert(audcap_store_append_sel(&sp, full, 32, 32, sel, 4) == 0); /* full: nothing more is kept */
+        for (uint32_t k = 0; k < 4; k++) {
+            for (uint32_t i = 0; i < NF; i += 97) {
+                assert(audcap_sample(part, 4, i, k, AUDCAP_ALIGN_LEFT) == audcap_sample(full, 8, i, sel[k], AUDCAP_ALIGN_LEFT));
+            }
+        }
+        audcap_level_t lf[8], lp[4];
+        audcap_levels(full, NF, 8, AUDCAP_ALIGN_LEFT, lf);
+        audcap_levels(part, NF, 4, AUDCAP_ALIGN_LEFT, lp);
+        for (uint32_t k = 0; k < 4; k++) {
+            assert(lp[k].peak_db == lf[sel[k]].peak_db && lp[k].rms_db == lf[sel[k]].rms_db && lp[k].clipped == lf[sel[k]].clipped);
+        }
+        /* stereo pair 5/6 of the small store (stored indexes 2, 3) is the same as pair 5/6 of the big one */
+        uint8_t a[300 * 6], b[300 * 6];
+        audcap_pair_chunk24(a, full, 40, 300, 8, 4, AUDCAP_ALIGN_LEFT);
+        audcap_pair_chunk24(b, part, 40, 300, 4, 2, AUDCAP_ALIGN_LEFT);
+        assert(memcmp(a, b, sizeof(a)) == 0);
+        /* a mono channel is the first half of the same frames, also for the last stored channel */
+        for (int al = 0; al < 3; al++) {
+            audcap_align_t m = al == 0 ? AUDCAP_ALIGN_LEFT : al == 1 ? AUDCAP_ALIGN_UNKNOWN : AUDCAP_ALIGN_RIGHT;
+            uint8_t two[300 * 6], one[300 * 3];
+            audcap_pair_chunk24(two, full, 40, 300, 8, 4, m);
+            audcap_mono_chunk24(one, full, 40, 300, 8, 4, m);
+            for (uint32_t i = 0; i < 300; i++) assert(memcmp(two + i * 6, one + i * 3, 3) == 0);
+            audcap_mono_chunk24(one, part, NF - 300, 300, 4, 3, m);
+            for (uint32_t i = 0; i < 300; i++) {
+                uint32_t v = (uint32_t)audcap_sample(part, 4, NF - 300 + i, 3, m);
+                assert(one[i * 3] == (uint8_t)(v >> 8) && one[i * 3 + 1] == (uint8_t)(v >> 16) && one[i * 3 + 2] == (uint8_t)(v >> 24));
+            }
+        }
+        free(full);
+        free(part);
+    }
+
+    /* the live meter: blocks of 100 frames over a noisy 8-channel buffer give the same peaks and levels as audcap_levels on the same frames */
+    {
+        enum { NF = 1000 };
+        uint8_t *buf = malloc((size_t)NF * 32);
+        srand(5);
+        for (size_t k = 0; k < (size_t)NF * 32; k++) buf[k] = (uint8_t)rand();
+        static audcap_meter_t m;
+        static const uint8_t sel[3] = {1, 4, 5};
+        audcap_meter_init(&m, 100, sel, 3);
+        for (uint32_t i = 0; i < NF;) { /* packets of 7 frames and 3 stray bytes, which are ignored */
+            uint32_t k = NF - i < 7 ? NF - i : 7;
+            audcap_meter_feed(&m, buf + (size_t)i * 32, k * 32 + 3, 32);
+            i += k;
+        }
+        assert(m.done == 10);
+        audcap_meter_block_t out[32];
+        uint32_t lost = 99;
+        assert(audcap_meter_read(&m, 0, out, 32, &lost) == 10 && lost == 0);
+        assert(audcap_meter_read(&m, 7, out, 2, &lost) == 2 && out[0].seq == 7 && out[1].seq == 8);
+        assert(audcap_meter_read(&m, 10, out, 32, &lost) == 0 && lost == 0);
+        audcap_meter_read(&m, 0, out, 32, &lost);
+        for (uint32_t b = 0; b < 10; b++) {
+            audcap_level_t lv[8];
+            audcap_levels(buf + (size_t)b * 100 * 32, 100, 8, AUDCAP_ALIGN_LEFT, lv);
+            for (uint32_t k = 0; k < 3; k++) {
+                double pk, rm;
+                audcap_meter_db(&out[b], k, &pk, &rm);
+                assert(out[b].seq == b && out[b].frames == 100 && pk == lv[sel[k]].peak_db && rm == lv[sel[k]].rms_db);
+            }
+        }
+        /* a client that comes back late loses the blocks the ring no longer holds, and is told how many */
+        for (uint32_t i = 0; i < 50; i++) audcap_meter_feed(&m, buf, 100 * 32, 32);
+        assert(m.done == 60);
+        assert(audcap_meter_read(&m, 3, out, 32, &lost) == AUDCAP_METER_RING && lost == 60 - AUDCAP_METER_RING - 3 && out[0].seq == 60 - AUDCAP_METER_RING);
+        double pk, rm;
+        audcap_meter_block_t z = {.frames = 100};
+        audcap_meter_db(&z, 0, &pk, &rm);
+        assert(pk == -200.0 && rm == -200.0);
+        free(buf);
+    }
+
 return 0;
 }

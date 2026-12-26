@@ -10,6 +10,7 @@
 #include "blemidi.h"
 #include "esp_hosted.h"
 #include "esp_log.h"
+#include "nvs.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "host/ble_gap.h"
@@ -381,6 +382,20 @@ void tonerelay_midi_ble_start(void)
  * longer trusts them. The phone or tablet keeps its own side: it has to forget the box too, then pair again. */
 void tonerelay_midi_ble_forget_bonds(void)
 {
+    if (!s_up) {
+        /* The stack is not running (Bluetooth MIDI switched off): its store is not set up, so wipe the saved pairings directly. */
+        nvs_handle_t h;
+        int rc = nvs_open("nimble_bond", NVS_READWRITE, &h);
+        if (rc == ESP_OK) {
+            rc = nvs_erase_all(h);
+            if (rc == ESP_OK) {
+                rc = nvs_commit(h);
+            }
+            nvs_close(h);
+        }
+        ESP_LOGW(TAG, "Bluetooth pairings erased from flash rc=%d (stack not running)", rc);
+        return;
+    }
     int rc = ble_store_clear();
     ESP_LOGW(TAG, "Bluetooth pairings erased rc=%d", rc);
 }
