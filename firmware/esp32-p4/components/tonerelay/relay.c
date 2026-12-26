@@ -255,6 +255,30 @@ static void detach(void)
     crumb(23);
     s_fd = -1;
     ESP_LOGI(TAG, "client gone; pedal released (no session close sent)");
+#if CONFIG_TONERELAY_AUDIO
+    tonerelay_audcap_session_ended();
+#endif
+}
+
+/* A restart the Box starts itself: let go of the client and the pedal now (the socket dies with the restart anyway). */
+static volatile bool s_refuse_new; /* a restart the Box started itself has begun: no new client */
+static volatile uint32_t s_refused;
+void tonerelay_relay_refuse_new(bool on)
+{
+    s_refuse_new = on;
+}
+uint32_t tonerelay_relay_refused_count(void)
+{
+    return s_refused;
+}
+
+void tonerelay_relay_drop_client(void)
+{
+    int fd = s_fd;
+    detach();
+    if (fd >= 0) {
+        shutdown(fd, SHUT_RDWR);
+    }
 }
 
 void tonerelay_relay_on_close(httpd_handle_t hd, int fd)
@@ -380,6 +404,10 @@ static esp_err_t raw_handler(httpd_req_t *req)
         if (!s_relay_only) {
             return refuse(req, "relay_unavailable");
         }
+        if (s_refuse_new) {
+            s_refused++;
+            return refuse(req, "restarting");
+        }
         xSemaphoreTake(s_mu, portMAX_DELAY);
         if (s_active) {
             xSemaphoreGive(s_mu);
@@ -387,6 +415,9 @@ static esp_err_t raw_handler(httpd_req_t *req)
         }
         xSemaphoreGive(s_mu);
 
+#if CONFIG_TONERELAY_AUDIO
+        tonerelay_audcap_yield(3000); /* a running tidy of the pedal gives way instead of refusing the client */
+#endif
         if (helix_usb_claimed()) {
             return refuse(req, "box_session_open");
         }

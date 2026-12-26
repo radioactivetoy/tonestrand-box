@@ -62,6 +62,9 @@ static void reset_task(void *arg)
             tonerelay_wifi_factory_reset();
             tonerelay_midi_ble_forget_bonds();
             vTaskDelay(pdMS_TO_TICKS(300));
+#if CONFIG_TONERELAY_AUDIO
+            tonerelay_audcap_prepare_restart();
+#endif
             esp_restart();
         }
     }
@@ -69,5 +72,5 @@ static void reset_task(void *arg)
 
 void tonerelay_reset_button_start(void)
 {
-    xTaskCreate(reset_task, "reset_btn", 3072, NULL, 3, NULL);
+    xTaskCreate(reset_task, "reset_btn", 6144, NULL, 3, NULL);
 }

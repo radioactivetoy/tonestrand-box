@@ -52,7 +52,7 @@ Verified on one board with an HX Stomp and ToneStrand (18 Nov 2026): the firmwar
 the C6 reports firmware 2.12.13, the Wi-Fi scan lists networks, the box joins Wi-Fi, ToneStrand finds and pairs it, the test page passes and live editing works, over
 your Wi-Fi **and over the box's own network (direct mode, with a password)**, and ToneStrand follows the box between the two.
 
-**Known issue (1.4.0, 1.4.1):** after the Box restarts or is updated, the pedal's editing channel can stop answering. Unplug the pedal's USB cable and plug it in again, or take all power off the Box and switch it on. Closing ToneStrand first does not avoid it; see [status](docs/status.md).
+**Known issue (1.4.0, 1.4.1; 1.4.2 closes the session on the pedal itself):** after the Box restarts or is updated, the pedal's editing channel can stop answering. Unplug the pedal's USB cable and plug it in again, or take all power off the Box (its USB port loses power too) and switch it on. In 1.4.2 closing ToneStrand first avoids it; a RESET press or a crash with ToneStrand connected can still cause it; see [status](docs/status.md).
 
 **Not tested:** Bluetooth MIDI from a phone, tablet or Mac (the box advertises; nothing has paired with it on this fork), other pedals than the HX Stomp, other boards.
 Guides inherited from the Helrig Box and not yet repeated on this fork say so. There are also known security limitations (the setup page uses plain HTTP, and the editing traffic is not encrypted): read [docs/status.md](docs/status.md) before relying on it.
