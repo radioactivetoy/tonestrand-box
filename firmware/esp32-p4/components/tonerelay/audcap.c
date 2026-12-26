@@ -1333,6 +1333,30 @@ static int ftx(const uint8_t *d, size_t len, uint32_t to)
     return helix_usb_send(d, len, to);
 }
 
+/* ToneStrand's close of a service on one channel (sequence 2, type HELLO, nothing acknowledged): length 8, flags 0x18. c: 0 control, 1 events, 2 data. */
+static void close_chan(int c)
+{
+    static const uint16_t dv[3] = {0x1001, 0x1002, 0x1080};
+    static const uint16_t hs[3] = {0x03ef, 0x03f0, 0x03ed};
+    uint8_t cl[16] = {0x08, 0x00, 0x00, 0x18, (uint8_t)dv[c], (uint8_t)(dv[c] >> 8), (uint8_t)hs[c], (uint8_t)(hs[c] >> 8),
+                      0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00};
+    ftx(cl, sizeof(cl), 300);
+}
+
+static volatile bool s_boot_close = true; /* the start-up check closes all three channels before its first handshake (POST /api/audio/tidy?boot=0|1) */
+static struct {
+    uint32_t done;     /* start-up checks that sent the closes first */
+    uint32_t answered; /* ... whose handshake was answered afterwards */
+} s_boot_st;
+static struct {
+    uint32_t calls;    /* restarts the Box started itself that closed the session first */
+    uint32_t ran;      /* ... whose check ran */
+    uint32_t dropped;  /* ... that had to drop a connected client first */
+    uint32_t at_s;
+    uint32_t took_ms;
+} s_rst_st;
+static volatile bool s_tidy_hold; /* a restart is closing the session: the tidy of the client that was dropped stays out of it */
+
 /* Sends the handshake once and waits for any answer. */
 static bool probe_hello(int wait_ms, uint32_t *ms, uint32_t *bytes, char *head)
 {
@@ -1403,7 +1427,20 @@ static int run_probe(bool boot, bool recover)
         while (!s_probe_abort && esp_timer_get_time() - s_flog_t0 < 600000 && helix_usb_recv(buf, sizeof(buf), &n, 100) == 0 && n > 0) {
             flog('D', buf, n);
         }
+        bool bclosed = false;
+        if (boot && s_boot_close) { /* a session of an earlier run may still be live on the pedal: close its three channels first */
+            for (int c = 2; c >= 0 && !s_probe_abort; c--) {
+                close_chan(c);
+                fdrain('R', 150, 50);
+            }
+            bclosed = true;
+            s_boot_st.done++;
+            probe_stage("bootclose", true);
+        }
         ok = probe_hello(1500, &ms, &bytes, head);
+        if (bclosed && ok) {
+            s_boot_st.answered++;
+        }
         probe_stage("hello", ok);
         if (!ok && recover) {
             for (int i = 0; i < 2 && !ok; i++) {
@@ -1519,6 +1556,31 @@ static void probe_boot_task(void *arg)
 #if CONFIG_TONERELAY_AUDIO_TEST
 /* Diagnostic: restarts the Box (esp_restart, like a power-on reset of the chip but not of the pedal's 5 V), so a test can restart it without a serial
  * line or an install. Refused while a recording runs. */
+/* Called before a restart the Box starts itself (update, factory reset, this bench restart): drops a connected client, then runs the same
+ * check as the tidy (handshake, closes of all three channels), so the old session is not left live on the pedal. Takes up to about 3 s. */
+void tonerelay_audcap_prepare_restart(void)
+{
+    int64_t t0 = esp_timer_get_time();
+    s_rst_st.calls++;
+    s_tidy_hold = true;
+    if (helix_usb_claimed()) {
+        tonerelay_relay_drop_client();
+        s_rst_st.dropped++;
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    bool had = false;
+    for (int i = 0; i < 20 && s_probe_busy; i++) { /* a running tidy: let it finish first (it gives way when asked) */
+        vTaskDelay(pdMS_TO_TICKS(100));
+        had = true;
+    }
+    (void)had;
+    if (run_probe(false, false) == 0) {
+        s_rst_st.ran++;
+    }
+    s_rst_st.at_s = (uint32_t)(esp_timer_get_time() / 1000000);
+    s_rst_st.took_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+}
+
 static void restart_task(void *arg)
 {
     bool orderly = arg != NULL;
@@ -1529,6 +1591,7 @@ static void restart_task(void *arg)
         ESP_LOGW(TAG, "orderly restart: port power off %s, waiting 1.5 s", esp_err_to_name(e));
         vTaskDelay(pdMS_TO_TICKS(1500));
     }
+    tonerelay_audcap_prepare_restart();
     esp_restart();
 }
 
@@ -1553,6 +1616,11 @@ static void tidy_task(void *arg)
     s_tidy_st.started++;
     s_tidy_st.last_at_s = (uint32_t)(esp_timer_get_time() / 1000000);
     vTaskDelay(pdMS_TO_TICKS(500));
+    if (s_tidy_hold) {
+        s_tidy_st.skipped++;
+        snprintf(s_tidy_st.last, sizeof(s_tidy_st.last), "skipped: restart closing");
+        vTaskDelete(NULL);
+    }
     int rc = run_probe(false, false);
     if (rc == 0) {
         s_tidy_st.ran++;
@@ -1597,10 +1665,12 @@ static int tidy_json(char *out, size_t cap, bool leading_comma)
 {
     int n = snprintf(out, cap,
                      "%s\"tidy\":{\"on\":%s,\"full\":%s,\"clients_gone\":%lu,\"while_off\":%lu,\"started\":%lu,\"ran\":%lu,\"skipped\":%lu,"
-                     "\"last\":\"%s\",\"last_started_s\":%lu,\"last_finished_s\":%lu,\"real_answer\":%s,\"frames_lost\":%lu,\"drained\":{\"n\":%lu,\"bytes\":%lu,\"from_1001\":%lu,\"from_1002\":%lu,\"from_1080\":%lu,\"last\":\"",
+                     "\"last\":\"%s\",\"last_started_s\":%lu,\"last_finished_s\":%lu,\"boot_close\":{\"on\":%s,\"done\":%lu,\"answered_after\":%lu},\"restart_close\":{\"calls\":%lu,\"ran\":%lu,\"dropped_client\":%lu,\"at_s\":%lu,\"took_ms\":%lu},\"real_answer\":%s,\"frames_lost\":%lu,\"drained\":{\"n\":%lu,\"bytes\":%lu,\"from_1001\":%lu,\"from_1002\":%lu,\"from_1080\":%lu,\"last\":\"",
                      leading_comma ? "," : "", s_tidy ? "true" : "false", s_tidy_full ? "true" : "false", (unsigned long)s_tidy_st.calls,
                      (unsigned long)s_tidy_st.calls_off, (unsigned long)s_tidy_st.started, (unsigned long)s_tidy_st.ran,
                      (unsigned long)s_tidy_st.skipped, s_tidy_st.last, (unsigned long)s_tidy_st.last_at_s, (unsigned long)s_tidy_st.last_end_s,
+                     s_boot_close ? "true" : "false", (unsigned long)s_boot_st.done, (unsigned long)s_boot_st.answered, (unsigned long)s_rst_st.calls,
+                     (unsigned long)s_rst_st.ran, (unsigned long)s_rst_st.dropped, (unsigned long)s_rst_st.at_s, (unsigned long)s_rst_st.took_ms,
                      s_real_answer ? "true" : "false", (unsigned long)s_flog_lost, (unsigned long)s_dr_n, (unsigned long)s_dr_bytes,
                      (unsigned long)s_dr_src[0], (unsigned long)s_dr_src[1], (unsigned long)s_dr_src[2]);
     for (int k = 0; k < 32 && k < s_dr_last_len; k++) {
@@ -1631,10 +1701,15 @@ static esp_err_t api_tidy(httpd_req_t *req)
     if (!authorized(req)) {
         return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
     }
-    char q[24], on[4] = "";
-    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "on", on, sizeof(on)) == ESP_OK) {
-        s_tidy = on[0] == '1' || on[0] == '2';
-        s_tidy_full = on[0] == '2';
+    char q[40], on[4] = "", bo[4] = "";
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        if (httpd_query_key_value(q, "on", on, sizeof(on)) == ESP_OK) {
+            s_tidy = on[0] == '1' || on[0] == '2';
+            s_tidy_full = on[0] == '2';
+        }
+        if (httpd_query_key_value(q, "boot", bo, sizeof(bo)) == ESP_OK) {
+            s_boot_close = bo[0] != '0';
+        }
     }
     char *out = malloc(10240);
     if (!out) {

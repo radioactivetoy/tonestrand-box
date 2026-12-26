@@ -100,6 +100,8 @@ void tonerelay_http_start(void);
 
 /* USB audio capture test (audcap.c; only when CONFIG_TONERELAY_AUDIO_TEST is on, otherwise this does nothing). Adds /api/audiotest/*. */
 void tonerelay_audcap_register(void *httpd_handle); /* an httpd_handle_t */
+void tonerelay_relay_drop_client(void); /* audcap.c: release the pedal and drop the client before a restart */
+void tonerelay_audcap_prepare_restart(void); /* before a restart the Box starts itself: close the session on the pedal (bench builds) */
 bool tonerelay_audcap_yield(uint32_t max_ms); /* relay.c: let a running check of the pedal finish at once before a client opens it (bench builds; stub otherwise) */
 void tonerelay_audcap_session_ended(void); /* relay.c: a client has gone and the pedal is released (bench builds only: audcap.c defines it) */
 

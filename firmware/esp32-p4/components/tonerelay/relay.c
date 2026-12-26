@@ -254,6 +254,16 @@ static void detach(void)
 #endif
 }
 
+/* A restart the Box starts itself: let go of the client and the pedal now (the socket dies with the restart anyway). */
+void tonerelay_relay_drop_client(void)
+{
+    int fd = s_fd;
+    detach();
+    if (fd >= 0) {
+        shutdown(fd, SHUT_RDWR);
+    }
+}
+
 void tonerelay_relay_on_close(httpd_handle_t hd, int fd)
 {
     (void)hd;

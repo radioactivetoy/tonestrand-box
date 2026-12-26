@@ -79,6 +79,9 @@ void tonerelay_c6_sync(void)
     }
     ESP_LOGI(TAG, "C6 OTA done; restarting host");
     vTaskDelay(pdMS_TO_TICKS(500));
+#if CONFIG_TONERELAY_AUDIO_TEST
+    tonerelay_audcap_prepare_restart();
+#endif
     esp_restart();
 #endif
 }
