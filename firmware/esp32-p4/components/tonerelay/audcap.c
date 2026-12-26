@@ -1711,7 +1711,10 @@ static esp_err_t api_tidy(httpd_req_t *req)
             s_boot_close = bo[0] != '0';
         }
     }
-    char *out = malloc(10240);
+    char *out = heap_caps_malloc(10240, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); /* not internal RAM: a poll must not dent the heap minimum */
+    if (!out) {
+        out = malloc(10240);
+    }
     if (!out) {
         return err_reply(req, "500 Internal Server Error", "memory", "no memory");
     }
@@ -1776,7 +1779,10 @@ static esp_err_t api_status(httpd_req_t *req)
     if (st == ST_DONE && !s_store.data) {
         state = "idle";
     }
-    char *b = malloc(12288);
+    char *b = heap_caps_malloc(12288, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); /* PSRAM: the buffers below 16 KB would otherwise come from internal RAM */
+    if (!b) {
+        b = malloc(12288);
+    }
     if (!b) {
         return err_reply(req, "500 Internal Server Error", "no_memory", "out of memory");
     }
