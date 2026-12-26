@@ -1285,11 +1285,15 @@ static void probe_stage(const char *name, bool ok)
 /* recover=true: when the plain handshake is not answered, tries in turn (each followed by another handshake) a resend of the handshake, a
  * SET_INTERFACE of the editing interface (it resets the endpoints' data toggles), CLEAR_FEATURE ENDPOINT_HALT on both endpoints, and the
  * closing message on all three channels. The stage that gets an answer is in `stages`. Nothing here writes to the pedal's presets. */
+static const char *s_probe_skip = ""; /* why the last run_probe refused to run (read by the tidy status) */
+
 static int run_probe(bool boot, bool recover)
 {
     if (s_probe_busy || s_state == ST_RUNNING || helix_usb_claimed() || !helix_usb_present()) {
+        s_probe_skip = s_probe_busy ? "another_check_running" : s_state == ST_RUNNING ? "recording" : helix_usb_claimed() ? "a_client_has_the_pedal" : "pedal_not_present";
         return -1;
     }
+    s_probe_skip = "";
     s_probe_busy = true;
     s_probe.stages[0] = 0;
     uint16_t pid = 0;
@@ -1418,21 +1422,57 @@ static void restart_task(void *arg)
  * check as POST /api/audio/probe, which sends the handshake and, when it is answered, the closing message. ToneStrand ends a session
  * with neither, and a restart after one such session left the pedal not answering, while a restart after a probe was not tried yet. */
 static volatile bool s_tidy;
+static struct {
+    uint32_t calls;         /* clients that went away (the relay asked) */
+    uint32_t calls_off;     /* ... while the tidy was switched off */
+    uint32_t started;       /* tidy tasks that began */
+    uint32_t ran;           /* ... whose check ran */
+    uint32_t skipped;       /* ... whose check refused to run */
+    uint32_t last_at_s;     /* uptime of the last start */
+    char last[40];          /* "ran" or "skipped: reason" */
+    uint32_t last_end_s;    /* uptime when the last check finished */
+} s_tidy_st;
 
 static void tidy_task(void *arg)
 {
     (void)arg;
+    s_tidy_st.started++;
+    s_tidy_st.last_at_s = (uint32_t)(esp_timer_get_time() / 1000000);
     vTaskDelay(pdMS_TO_TICKS(500));
     int rc = run_probe(false, false);
-    ESP_LOGI(TAG, "tidy after the session: check returned %d", rc);
+    if (rc == 0) {
+        s_tidy_st.ran++;
+        snprintf(s_tidy_st.last, sizeof(s_tidy_st.last), "ran");
+    } else {
+        s_tidy_st.skipped++;
+        snprintf(s_tidy_st.last, sizeof(s_tidy_st.last), "skipped: %s", s_probe_skip);
+    }
+    s_tidy_st.last_end_s = (uint32_t)(esp_timer_get_time() / 1000000);
+    ESP_LOGI(TAG, "tidy after the session: %s", s_tidy_st.last);
     vTaskDelete(NULL);
 }
 
 void tonerelay_audcap_session_ended(void)
 {
-    if (s_tidy) {
-        xTaskCreate(tidy_task, "audtidy", 6144, NULL, 4, NULL);
+    s_tidy_st.calls++;
+    if (!s_tidy) {
+        s_tidy_st.calls_off++;
+        return;
     }
+    if (xTaskCreate(tidy_task, "audtidy", 6144, NULL, 4, NULL) != pdPASS) {
+        snprintf(s_tidy_st.last, sizeof(s_tidy_st.last), "no task (memory)");
+    }
+}
+
+/* "tidy":{...} for /api/audio/status and the tidy switch: the result of the last tidy is also in editing_probe.last (boot false, at_s). */
+static int tidy_json(char *out, size_t cap, bool leading_comma)
+{
+    return snprintf(out, cap,
+                    "%s\"tidy\":{\"on\":%s,\"clients_gone\":%lu,\"while_off\":%lu,\"started\":%lu,\"ran\":%lu,\"skipped\":%lu,"
+                    "\"last\":\"%s\",\"last_started_s\":%lu,\"last_finished_s\":%lu}",
+                    leading_comma ? "," : "", s_tidy ? "true" : "false", (unsigned long)s_tidy_st.calls, (unsigned long)s_tidy_st.calls_off,
+                    (unsigned long)s_tidy_st.started, (unsigned long)s_tidy_st.ran, (unsigned long)s_tidy_st.skipped, s_tidy_st.last,
+                    (unsigned long)s_tidy_st.last_at_s, (unsigned long)s_tidy_st.last_end_s);
 }
 
 static esp_err_t api_tidy(httpd_req_t *req)
@@ -1444,8 +1484,10 @@ static esp_err_t api_tidy(httpd_req_t *req)
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "on", on, sizeof(on)) == ESP_OK) {
         s_tidy = on[0] == '1';
     }
-    char out[48];
-    snprintf(out, sizeof(out), "{\"ok\":true,\"tidy\":%s}", s_tidy ? "true" : "false");
+    char out[300];
+    int n = snprintf(out, sizeof(out), "{\"ok\":true,");
+    n += tidy_json(out + n, sizeof(out) - n, false);
+    snprintf(out + n, sizeof(out) - n, "}");
     return reply(req, "200 OK", out);
 }
 
@@ -1541,6 +1583,9 @@ static esp_err_t api_status(httpd_req_t *req)
     }
     n += wifi_json(b + n, 3584 - n);
     n += probe_json(b + n, 3584 - n, true);
+#if CONFIG_TONERELAY_AUDIO_TEST
+    n += tidy_json(b + n, 3584 - n, true);
+#endif
     if (st == ST_ERROR || partial_error) {
         n += snprintf(b + n, 3584 - n, ",\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}", s_code[0] ? s_code : "usb_failed", s_err);
     } else {
