@@ -1385,6 +1385,28 @@ static void probe_boot_task(void *arg)
     vTaskDelete(NULL);
 }
 
+/* Diagnostic: restarts the Box (esp_restart, like a power-on reset of the chip but not of the pedal's 5 V), so a test can restart it without a serial
+ * line or an install. Refused while a recording runs. */
+static void restart_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(500));
+    esp_restart();
+}
+
+static esp_err_t api_restart(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
+    }
+    if (s_state == ST_RUNNING || s_probe_busy) {
+        return err_reply(req, "409 Conflict", "busy", "a recording or a check is running");
+    }
+    esp_err_t e = reply(req, "200 OK", "{\"ok\":true,\"restarting\":true}");
+    xTaskCreate(restart_task, "audrestart", 2048, NULL, 5, NULL);
+    return e;
+}
+
 static esp_err_t api_probe(httpd_req_t *req)
 {
     if (!authorized(req)) {
@@ -1650,6 +1672,8 @@ void tonerelay_audcap_register(void *handle)
     httpd_register_uri_handler(srv, &ureset);
     const httpd_uri_t probe = {.uri = "/api/audio/probe", .method = HTTP_POST, .handler = api_probe};
     httpd_register_uri_handler(srv, &probe);
+    const httpd_uri_t rst = {.uri = "/api/audio/restart", .method = HTTP_POST, .handler = api_restart};
+    httpd_register_uri_handler(srv, &rst);
     xTaskCreate(probe_boot_task, "audprobe", 4096, NULL, 3, NULL); /* one check of the editing channel a few seconds after start-up */
     ESP_LOGW(TAG, "audio capture: /api/audio/* is available (nothing runs until a record request)");
 #if CONFIG_TONERELAY_AUDIO_TEST
