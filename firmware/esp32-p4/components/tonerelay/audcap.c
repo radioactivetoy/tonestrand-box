@@ -1546,6 +1546,16 @@ static int run_probe(bool boot, bool recover)
     return 0;
 }
 
+/* While true the relay does not open the pedal for a client: the start-up check (which closes a session left live by an earlier run) goes first.
+ * A client that arrives meanwhile waits in tonerelay_audcap_yield. Cleared when the check has run, or has given up. */
+#if CONFIG_TONERELAY_AUDIO_BOOT_PROBE
+static volatile bool s_boot_gate = true;
+#else
+static volatile bool s_boot_gate = false;
+#endif
+static uint32_t s_boot_gate_waits; /* clients that waited for the start-up check */
+static uint32_t s_boot_gate_max_ms;
+
 #if CONFIG_TONERELAY_AUDIO_BOOT_PROBE
 static void probe_boot_task(void *arg)
 {
@@ -1553,13 +1563,14 @@ static void probe_boot_task(void *arg)
     for (int i = 0; i < 120 && !helix_usb_present(); i++) {
         vTaskDelay(pdMS_TO_TICKS(500));
     }
-    vTaskDelay(pdMS_TO_TICKS(6000));
+    vTaskDelay(pdMS_TO_TICKS(1000)); /* the pedal has just enumerated: a moment to settle, not seconds, before an app can get in first */
     for (int tries = 0; tries < 5; tries++) {
         if (run_probe(true, false) == 0) {
             break;
         }
-        vTaskDelay(pdMS_TO_TICKS(10000));
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
+    s_boot_gate = false;
     vTaskDelete(NULL);
 }
 
@@ -1668,6 +1679,17 @@ static void tidy_task(void *arg)
  * client is not refused. Waits up to max_ms for that. Returns true when the pedal is free. */
 bool tonerelay_audcap_yield(uint32_t max_ms)
 {
+    if (s_boot_gate && helix_usb_present()) { /* the start-up check has not run yet: the client waits for it (up to 8 s) */
+        int64_t g0 = esp_timer_get_time();
+        s_boot_gate_waits++;
+        for (int i = 0; i < 800 && s_boot_gate && helix_usb_present(); i++) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        uint32_t w = (uint32_t)((esp_timer_get_time() - g0) / 1000);
+        if (w > s_boot_gate_max_ms) {
+            s_boot_gate_max_ms = w;
+        }
+    }
     if (!s_probe_busy) {
         return true;
     }
@@ -1701,11 +1723,11 @@ static int tidy_json(char *out, size_t cap, bool leading_comma)
     }
     int n = snprintf(out, cap,
                      "%s\"tidy\":{\"on\":%s,\"full\":%s,\"clients_gone\":%lu,\"while_off\":%lu,\"started\":%lu,\"ran\":%lu,\"skipped\":%lu,"
-                     "\"last\":\"%s\",\"last_started_s\":%lu,\"last_finished_s\":%lu,\"boot_close\":{\"on\":%s,\"done\":%lu,\"answered_after\":%lu},\"restart_close\":{\"on\":%s,\"calls\":%lu,\"ran\":%lu,\"dropped_client\":%lu,\"at_s\":%lu,\"took_ms\":%lu},\"restart_close_prev\":%s,\"real_answer\":%s,\"frames_lost\":%lu,\"drained\":{\"n\":%lu,\"bytes\":%lu,\"from_1001\":%lu,\"from_1002\":%lu,\"from_1080\":%lu,\"last\":\"",
+                     "\"last\":\"%s\",\"last_started_s\":%lu,\"last_finished_s\":%lu,\"boot_close\":{\"on\":%s,\"done\":%lu,\"answered_after\":%lu,\"gate_open\":%s,\"clients_waited\":%lu,\"longest_wait_ms\":%lu},\"restart_close\":{\"on\":%s,\"calls\":%lu,\"ran\":%lu,\"dropped_client\":%lu,\"at_s\":%lu,\"took_ms\":%lu},\"restart_close_prev\":%s,\"real_answer\":%s,\"frames_lost\":%lu,\"drained\":{\"n\":%lu,\"bytes\":%lu,\"from_1001\":%lu,\"from_1002\":%lu,\"from_1080\":%lu,\"last\":\"",
                      leading_comma ? "," : "", s_tidy ? "true" : "false", s_tidy_full ? "true" : "false", (unsigned long)s_tidy_st.calls,
                      (unsigned long)s_tidy_st.calls_off, (unsigned long)s_tidy_st.started, (unsigned long)s_tidy_st.ran,
                      (unsigned long)s_tidy_st.skipped, s_tidy_st.last, (unsigned long)s_tidy_st.last_at_s, (unsigned long)s_tidy_st.last_end_s,
-                     s_boot_close ? "true" : "false", (unsigned long)s_boot_st.done, (unsigned long)s_boot_st.answered, s_rst_close ? "true" : "false", (unsigned long)s_rst_st.calls,
+                     s_boot_close ? "true" : "false", (unsigned long)s_boot_st.done, (unsigned long)s_boot_st.answered, s_boot_gate ? "false" : "true", (unsigned long)s_boot_gate_waits, (unsigned long)s_boot_gate_max_ms, s_rst_close ? "true" : "false", (unsigned long)s_rst_st.calls,
                      (unsigned long)s_rst_st.ran, (unsigned long)s_rst_st.dropped, (unsigned long)s_rst_st.at_s, (unsigned long)s_rst_st.took_ms,
                      rcp, s_real_answer ? "true" : "false", (unsigned long)s_flog_lost, (unsigned long)s_dr_n, (unsigned long)s_dr_bytes,
                      (unsigned long)s_dr_src[0], (unsigned long)s_dr_src[1], (unsigned long)s_dr_src[2]);
