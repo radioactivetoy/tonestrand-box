@@ -257,8 +257,9 @@ $('setappw').onclick = async () => {
     }
     if (j.ok) $('appw').value = ''
   } catch (e) {
-    // The network restarts as it answers, so the reply may never arrive.
-    $('appwmsg').textContent = "Probably saved: the box's network restarts. Join it again with the new password."
+    // The network restarts as it answers, so the reply may never arrive: this page cannot tell whether it was saved until it is on the network again.
+    $('appwmsg').textContent =
+      "The box's own network is restarting, so this page lost its connection. That is normal after setting a password. Join the network again with the new password and open this page again: if it asks for a password once more, set it again."
   }
   $('setappw').disabled = false
 }
