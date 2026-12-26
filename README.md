@@ -8,13 +8,13 @@ A small box that puts your Helix or HX pedal on Wi-Fi (and Bluetooth MIDI), so [
 > Helrig, and is not endorsed by them.
 
 The pedal plugs into the box by USB. The box joins your Wi-Fi, or makes its own network. ToneStrand finds it and edits the pedal as it would over a cable.
-For editing, the box only passes the pedal's USB signal along; it never reads or changes your presets. It is also a Bluetooth MIDI device, so a setlist
+For editing, the box only passes the pedal's USB signal along; it never reads or changes your presets. Since 1.4.0 it can also **record the pedal's USB audio** for ToneStrand's assistant (see [Listening](#listening-the-pedals-audio-since-140)). It is also a Bluetooth MIDI device, so a setlist
 app such as OnSong can change presets on the pedal.
 
 Hardware: a [Waveshare ESP32-P4-NANO](https://www.waveshare.com/esp32-p4-nano.htm?sku=29026) (an ESP32-P4 that talks to the pedal over USB-A, plus an ESP32-C6
 that does Wi-Fi and Bluetooth).
 
-**Latest release: [1.4.0](https://github.com/radioactivetoy/tonestrand-box/releases/latest)** (can record the pedal's audio for ToneStrand). Install it from your browser at
+**Latest release: [1.4.0](https://github.com/radioactivetoy/tonestrand-box/releases/latest)** (records the pedal's audio for ToneStrand's assistant: [see Listening](#listening-the-pedals-audio-since-140)). Install it from your browser at
 **https://radioactivetoy.github.io/tonestrand-box/** (desktop Chrome or Edge, about 2 minutes), or with `espflash` ([flashing](docs/flashing.md)).
 
 ## What is different from the Helrig Box
@@ -29,16 +29,30 @@ that does Wi-Fi and Bluetooth).
 | Rust toolchain | Floating `nightly` (breaks with time) | **Pinned stable release** (`1.100.0`) |
 | Build | macOS notes | macOS notes **plus Windows/WSL2**, one repository (no submodule) |
 | Releases | Built on a maintainer's machine | Built by GitHub Actions on a tag; development is built locally |
+| Audio | none | **Records the pedal's USB audio** (1.4.0) so ToneStrand's assistant can listen over Wi-Fi: [protocol](firmware/docs/audio-capture-protocol.md) |
 | Editing client | Helrig | ToneStrand |
 | Web flasher | box.helrig.com | [GitHub Pages](https://radioactivetoy.github.io/tonestrand-box/), no analytics |
 
 Editing over Bluetooth is deferred: direct mode already covers "no router" at Wi-Fi speed. See [docs/status.md](docs/status.md).
+
+## Listening: the pedal's audio (since 1.4.0)
+
+The box can record a short clip of the pedal's USB audio and hand it to ToneStrand over Wi-Fi, so the assistant can **listen to your preset without a cable to the computer**. It is for measuring, not for monitoring: nobody hears it live.
+
+- **What it records:** up to 10 seconds, 48 kHz, 24 bits, all of the HX Stomp's 8 channels (1/2 the processed sound, 5/6 the dry guitar). A 10 s take is ready about 11 s after the request.
+- **Two uses:** a riff you play (ToneStrand shows a countdown, then "play now"), and a quiet test sweep the box plays into the pedal's USB input (hard limit -24 dBFS; ToneStrand asks you first and switches the Input block and back). ToneStrand fetches the clip in pieces while the box is still recording, and measures loudness, frequency response, dynamics, noise and distortion. The assistant gets numbers, never the audio.
+- **Editing keeps working** during a recording; nothing is written to the pedal and your presets are not touched.
+- **You need:** box firmware 1.4.0 or newer and ToneStrand 1.2.0 or newer. It is on in the normal firmware, but nothing runs until ToneStrand asks. Tried on one board with an HX Stomp; other pedals are not tested.
+- **After updating the box, switch its power off and on once** (see the known issue below).
+- Protocol for developers: [audio-capture-protocol.md](firmware/docs/audio-capture-protocol.md); bench tests: [audio-test.md](docs/dev/audio-test.md). How to use it in the app: ToneStrand's [docs/EARS.md](https://github.com/radioactivetoy/ToneStrand/blob/main/docs/EARS.md).
 
 ## Status, honestly
 
 Verified on one board with an HX Stomp and ToneStrand (18 Nov 2026): the firmware builds from a cold start and flashes (from the browser page and with `espflash`),
 the C6 reports firmware 2.12.13, the Wi-Fi scan lists networks, the box joins Wi-Fi, ToneStrand finds and pairs it, the test page passes and live editing works, over
 your Wi-Fi **and over the box's own network (direct mode, with a password)**, and ToneStrand follows the box between the two.
+
+**Known issue (1.4.0):** after a restart or update of the Box that leaves the pedal powered, the pedal's editing channel can stop answering until the Box's power is switched off and on (or the pedal's USB cable is replugged); see [status](docs/status.md).
 
 **Not tested:** Bluetooth MIDI from a phone, tablet or Mac (the box advertises; nothing has paired with it on this fork), other pedals than the HX Stomp, other boards.
 Guides inherited from the Helrig Box and not yet repeated on this fork say so. There are also known security limitations (the box's Wi-Fi setup commands are not
@@ -56,6 +70,7 @@ protected by pairing, and the setup page uses plain HTTP): read [docs/status.md]
 5. **No Wi-Fi where you play?** Hold **BOOT** for 2 to 4 seconds: the box raises its own network, you join it from the computer, and ToneStrand finds the box there. Unplug and replug the
    box to go back to your Wi-Fi. [Direct mode](docs/setup.md#direct-mode-no-wi-fi-at-all).
 6. **Switch presets from a setlist app** over Bluetooth MIDI: [Bluetooth MIDI](docs/bluetooth-midi.md) (inherited, not yet tested on this fork).
+7. **Let the assistant listen** (optional): switch on the assistant's ears in ToneStrand's Settings and it records your playing through the box. See [Listening](#listening-the-pedals-audio-since-140).
 
 The box works on 2.4 GHz Wi-Fi only and remembers up to three networks. Pairing does not encrypt the traffic, so use the box on a network you trust.
 
@@ -66,7 +81,7 @@ The box works on 2.4 GHz Wi-Fi only and remembers up to three networks. Pairing 
 - [CHANGELOG.md](CHANGELOG.md): changes since the fork
 - [docs/status.md](docs/status.md): what is tested, what is not, known limitations, what is planned
 - [docs/flashing.md](docs/flashing.md) · [docs/setup.md](docs/setup.md) · [docs/bluetooth-midi.md](docs/bluetooth-midi.md)
-- Developers: [architecture](docs/dev/architecture.md) · [build](docs/dev/build.md) · [the C6 co-processor](docs/dev/c6-coprocessor.md) · [releasing](docs/dev/releasing.md) · [measurements](docs/dev/measurements.md) · [setup page](docs/dev/setup-page.md)
+- Developers: [architecture](docs/dev/architecture.md) · [build](docs/dev/build.md) · [the C6 co-processor](docs/dev/c6-coprocessor.md) · [releasing](docs/dev/releasing.md) · [measurements](docs/dev/measurements.md) · [audio test build](docs/dev/audio-test.md) · [audio protocol](firmware/docs/audio-capture-protocol.md) · [setup page](docs/dev/setup-page.md)
 
 ## Licence
 

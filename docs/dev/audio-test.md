@@ -1,6 +1,6 @@
 # USB audio capture test (bench firmware)
 
-**What it answers:** can the Box record the HX Stomp's USB audio, and does the recording stay complete while the pedal is being edited? It is a test, not a feature. Nothing in it is in a release, and nothing in it has run on hardware yet.
+**What it answers:** can the Box record the HX Stomp's USB audio, and does the recording stay complete while the pedal is being edited? It started as a test. Recording and `/api/audio/*` are in the normal firmware since 1.4.0 ([protocol](../../firmware/docs/audio-capture-protocol.md)); this page covers the bench build (`audio-test.yml`), which adds `/api/audiotest/*` and the bench endpoints (restart, USB reset). It has run on hardware (see [status](../status.md)).
 
 **What it does:** after one request it records 1 to 10 seconds (default 5) of the pedal's recording stream into the Box's PSRAM: all 8 channels, 48 kHz, 24 bits in 4-byte slots. It counts every 125 µs microframe that delivered no audio, then serves the result over Wi-Fi: a JSON report and WAV files for channel pairs (1/2 is the processed sound, 5/6 is the dry guitar). It touches only the pedal's audio streaming interface; the editing interface, presets and MIDI are not involved, and nothing is written to the pedal. Unless you start a recording, the firmware behaves like the normal one.
 
@@ -19,7 +19,7 @@ You need espflash (the same one as in [flashing](../flashing.md), 4.7.0) and the
    ```
    Replace `COM5` with your port. Do **not** add anything that clears the saved settings.
 3. **Check it is the test build.** In a serial monitor the log shows `AUDIO TEST build: /api/audiotest/* is available`.
-4. **Go back to the current firmware** whenever you like: open **https://radioactivetoy.github.io/tonestrand-box/** in desktop Chrome or Edge and install the latest release (1.3.0). That writes the bootloader, partition table and app only, so Wi-Fi and pairings stay. Or flash the release's `hxbridge-p4` and `partitions.csv` with the same espflash command.
+4. **Go back to the current firmware** whenever you like: open **https://radioactivetoy.github.io/tonestrand-box/** in desktop Chrome or Edge and install the latest release (1.4.0). That writes the bootloader, partition table and app only, so Wi-Fi and pairings stay. Or flash the release's `hxbridge-p4` and `partitions.csv` with the same espflash command.
 
 If the test firmware misbehaves (does not start, loses Wi-Fi), go back with step 4; nothing it does is stored on the pedal or in the Box's settings.
 
