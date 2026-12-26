@@ -39,6 +39,11 @@ Helix LT and HX Stomp tested upstream; Bluetooth MIDI with an HX Stomp, an iPad,
 
 - A release build made by GitHub Actions has not been through the pipeline yet (0.3.0 was built locally and published by hand); see [dev/releasing.md](dev/releasing.md).
 
+## Known issues
+
+- **The pedal can stay silent after a RESET press or a crash with ToneStrand connected** ("did not answer the opening handshake"). Replug the pedal's USB cable, or take all power off the Box and switch it on. Closing ToneStrand first, updates and restarts the Box makes itself do not cause it since 1.4.2. See [troubleshooting](troubleshooting.md).
+- An `httpd_uri handler execution failed` warning in the log was seen once; cause unknown.
+
 ## Known limitations (read before relying on it)
 
 Found in a code review of the changes and of the inherited firmware, 18 Nov 2026:
