@@ -4,6 +4,7 @@ Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helr
 
 ## Unreleased
 
+- USB host library: `espressif/usb` 1.7.0 replaces the copy bundled with ESP-IDF (`idf_component.yml`). One test run on one Box: 3.8 dropouts per 10 s take on average against 10.5 before (0 to 19 within a build, so probably noise), 0 Wi-Fi or USB drops, pedal answering afterwards.
 - New: `GET /api/diag`, a health report for ToneStrand's Gig check: why the Box last started (crash, watchdog, power dip, power on), a boot id, Wi-Fi signal and drops, lowest free memory, how often the pedal appeared on the USB port, and the last check of the pedal's editing channel. It never opens the pedal. `/api/relay` reports `"diag":1`. Docs: `firmware/docs/diag-protocol.md`.
 - CI: the firmware's plain-C tests (`scripts/host-tests.sh`) now run before the release build, which did not run them before.
 
