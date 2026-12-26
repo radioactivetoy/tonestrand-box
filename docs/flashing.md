@@ -1,6 +1,6 @@
 # Install the firmware
 
-> **Easiest:** the browser flasher at **https://radioactivetoy.github.io/tonestrand-box/** (desktop Chrome or Edge, USB-C to the board's UART port, about 2 minutes). Release 0.3.0 was flashed this way on the test board; see [status](status.md). To build the firmware yourself and flash it with `espflash`, read on and the [build guide](dev/build.md).
+> **Easiest:** the browser flasher at **https://radioactivetoy.github.io/tonestrand-box/** (desktop Chrome or Edge, USB-C to the board's UART port, about 2 minutes). Releases 0.3.0 and later were flashed this way on the test board; see [status](status.md). **After updating the Box, switch its power off and on once** (unplug the USB-C power) if ToneStrand says the pedal "did not answer the opening handshake": after a restart that leaves the pedal powered, the pedal's editing channel can stop answering (known issue, see [status](status.md)). To build the firmware yourself and flash it with `espflash`, read on and the [build guide](dev/build.md).
 
 ## What you need
 
