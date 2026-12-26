@@ -28,7 +28,7 @@ espflash flash -p COM5 --chip esp32p4 --partition-table partitions.csv --partiti
 
 On Linux or macOS from the repository, `scripts/flash.sh -p <port>` does the same; add `--fresh` to also clear the saved Wi-Fi networks and pairings. Install espflash with `cargo install espflash` (or download the release for Windows). We used 4.7.0.
 
-4. Power-cycle the board, then continue with [Setting up a ToneStrand Box](setup.md).
+4. Power-cycle the board, then continue with [Setting up a ToneStrand Box](setup.md). After an update, if ToneStrand cannot connect to the pedal ("did not answer the opening handshake"), switch the box's power off for about 10 seconds and on again, with the pedal's USB cable left in.
 
 Flashing over a box you already set up keeps its Wi-Fi networks and pairings, unless you use `--fresh`.
 

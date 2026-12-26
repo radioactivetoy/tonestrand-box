@@ -10,7 +10,7 @@ Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helr
 - A 10 s take is ready about 11 s after the request (the levels are computed in integers: the P4 has no double-precision FPU).
 - The Box checks the pedal's editing channel about 9 s after it starts and reports it as `editing_probe` in `/api/audio/status`; `POST /api/audio/probe` repeats it. It writes nothing to the pedal.
 - Wi-Fi: the Box logs why it dropped (reason code), keeps power save off after joining.
-- Known issue: after a restart of the Box that leaves the pedal powered, the pedal's editing channel has stopped answering once or twice, and ToneStrand reports that the pedal did not answer the opening handshake. Switching the Box's power off and on, or replugging the pedal's USB cable, fixes it. Not reproduced since; cause unknown.
+- Known issue: after a restart of the Box that leaves the pedal powered, the pedal's editing channel has stopped answering once or twice, and ToneStrand reports that the pedal did not answer the opening handshake. Switching the Box's power off and on, or replugging the pedal's USB cable, fixes it. After updating the Box, switch its power off and on once if ToneStrand cannot connect to the pedal. Cause unknown; it came back after an install on the test board.
 - The bench tools (restart, USB reset, recovery steps, speed test) stay in the audio test build (`audio-test.yml`) and are not in this release. The Wi-Fi chip (C6) firmware is not changed: it is only updated when it reports 0.0.0.
 
 ## 1.3.0 (23 Nov 2026): stable Rust
