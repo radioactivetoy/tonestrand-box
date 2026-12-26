@@ -14,7 +14,7 @@ int main(void)
 {
     c6_ver_t emb = V(2, 12, 13);
 
-    /* Nestor's Box: the chip reports 2.12.13 and the image is 2.12.13: never written, with any number of earlier tries. */
+    /* the maintainer's Box: the chip reports 2.12.13 and the image is 2.12.13: never written, with any number of earlier tries. */
     assert(c6_ota_decide(V(2, 12, 13), emb, 0) == C6_OTA_NO_SAME);
     assert(c6_ota_decide(V(2, 12, 13), emb, 99) == C6_OTA_NO_SAME);
     /* A chip that is newer (or reports a bigger number than we know) is left alone. */
