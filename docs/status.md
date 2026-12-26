@@ -1,6 +1,6 @@
 # Status: what is tested and what is not
 
-Last updated 26 Dec 2026 (release 1.4.1). "Verified" means we did it on our board (one Waveshare ESP32-P4-NANO). "Inherited" means the Helrig Box project reports it and we have not repeated it on this fork.
+Last updated 26 Dec 2026 (release 1.4.2). "Verified" means we did it on our board (one Waveshare ESP32-P4-NANO). "Inherited" means the Helrig Box project reports it and we have not repeated it on this fork.
 
 ## Verified on this fork
 
@@ -23,6 +23,7 @@ Last updated 26 Dec 2026 (release 1.4.1). "Verified" means we did it on our boar
 | ToneStrand finds and pairs the box by itself | Works (discovery can take several seconds) |
 | Release build on stable Rust 1.100.0 and `esp-idf-sys` 0.38.1, flashed with `espflash` (23 Nov 2026, 1.3.0) | Clean boot, C6 2.12.13, joins Wi-Fi, Bluetooth advertises, web API answers, works with the pedal |
 | Release build 1.4.0 with audio recording (26 Dec 2026), flashed with `espflash` (app only, no erase) | Boots, `/api/relay` reports `audio` revision 2, pedal answers after the Box is power-cycled, Wi-Fi stable (0 drops), recording, live fetch and the sweep work with ToneStrand 1.2.0. Known issue: after a restart or update the pedal's editing channel can stop answering until the pedal's USB cable is replugged or all power is taken off the Box (also seen after a reset and a software restart in the 1.4.1 tests; closing ToneStrand first does not avoid it) |
+| Release build 1.4.2 (26 Dec 2026, CI build 7facb2a plus docs), flashed on the test board | The Box closes the editing session after every ToneStrand session: quick reconnects open first time; software restarts with ToneStrand connected (5 in a row on the bench build) leave the pedal answering. A RESET press or a crash with ToneStrand connected can still leave it silent (replug or take all power off the Box) |
 
 ## Not tested yet
 
