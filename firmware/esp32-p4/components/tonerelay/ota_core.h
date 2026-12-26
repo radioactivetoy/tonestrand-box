@@ -50,6 +50,25 @@ bool ota_hex_decode(const char *hex, uint8_t *out, size_t n);
 /* How many hex digits `hex` has when all of its characters are hex digits (0 for an empty or invalid string). */
 size_t ota_hex_len(const char *hex);
 
+/* The trial of a new version. It confirms itself only when it has been healthy, not merely when it has been running: every few seconds the caller
+ * reports whether the Box is healthy (ota_healthy) and asks what to do. Confirm after OTA_CONFIRM_AFTER_S seconds with OTA_GOOD_IN_A_ROW healthy
+ * reports in a row; go back to the old version when it still has not got there after OTA_GIVE_UP_S (long enough for a slow Wi-Fi). */
+#define OTA_CONFIRM_AFTER_S 45
+#define OTA_GIVE_UP_S 120
+#define OTA_GOOD_IN_A_ROW 3
+
+typedef struct {
+    uint32_t good_in_a_row;
+} ota_trial_t;
+
+typedef enum { OTA_TRIAL_WAIT = 0, OTA_TRIAL_CONFIRM, OTA_TRIAL_ROLLBACK } ota_trial_verdict_t;
+
+ota_trial_verdict_t ota_trial_step(ota_trial_t *t, bool healthy, uint32_t elapsed_s);
+
+/* Healthy: the web server's own task ran a job we queued (`http_ok`), and the Wi-Fi is joined whenever the old version had it joined when the update
+ * was taken (`sta_was_up`): a router that is simply off during the update does not count against a good version. */
+bool ota_healthy(bool http_ok, bool sta_was_up, bool sta_up);
+
 #ifdef __cplusplus
 }
 #endif

@@ -17,12 +17,12 @@ menu "ToneRelay"
             anyone in range can then send MIDI to the box without pairing.
 
     config TONERELAY_OTA_BROKEN_TEST
-        int "Deliberately broken update, to prove the way back (bench only; 0 = off, 1 = crash, 2 = hang)"
+        int "Deliberately broken update, to prove the way back (bench only; 0 = off, 1 = crash, 2 = one core hangs, 3 = the web server hangs, 4 = Wi-Fi is switched off)"
         default 0
-        range 0 2
+        range 0 4
         help
-            A build with 1 aborts 8 s after it starts, one with 2 hangs the CPU so the watchdog resets it, both before the 45 s after which a new
-            version confirms itself. Installed over Wi-Fi it must make the bootloader return to the old version. Set by the Release workflow's
+            8 s after it starts, a build with 1 aborts, one with 2 hangs a CPU core (the task watchdog resets the Box), one with 3 hangs the web
+            server's task, one with 4 switches Wi-Fi off. A new version confirms itself only after 45 s when it was healthy (see ota.c). Installed over Wi-Fi it must make the bootloader return to the old version. Set by the Release workflow's
             manual run (input "broken"), never in a release.
 
     config TONERELAY_AUDIO

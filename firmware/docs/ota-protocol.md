@@ -4,7 +4,7 @@ Firmware 1.5.0 and newer. `GET /api/relay` carries `"update":1` and `"fw":"<vers
 
 ## `GET /api/update`
 
-Needs `Authorization: Bearer <token>`. Answers `{"ok":true,"version":1,"fw":"1.5.0","slot":"ota_0","state":"valid","pending":false,"max_bytes":4194304,"can_update":true,"signed":true}`. `state` is the running slot's record: `undefined` (flashed by cable), `pending` (on trial), `valid` (confirmed), `aborted`, `invalid`, or `new`, which after an update means the Box was flashed with a bootloader that has no rollback. `pending` is true while a new version is on trial (it confirms itself 45 s after start). `can_update` is false while a client holds the pedal, a recording or check runs, or a restart is on its way.
+Needs `Authorization: Bearer <token>`. Answers `{"ok":true,"version":1,"fw":"1.5.0","slot":"ota_0","state":"valid","pending":false,"max_bytes":4194304,"can_update":true,"signed":true}`. `state` is the running slot's record: `undefined` (flashed by cable), `pending` (on trial), `valid` (confirmed), `aborted`, `invalid`, or `new`, which after an update means the Box was flashed with a bootloader that has no rollback. `pending` is true while a new version is on trial (it confirms itself after at least 45 s if it has stayed healthy, see docs/dev/ota.md; otherwise the Box goes back to the old version after at most about 2 minutes). `can_update` is false while a client holds the pedal, a recording or check runs, or a restart is on its way.
 
 ## `POST /api/update`
 
@@ -27,4 +27,4 @@ Answer 200 `{"ok":true,"restarting":true}` after the image was received, checked
 | 422 | `image_invalid` | the image's own checksum or hash failed |
 | 500 | `no_slot` / `begin_failed` / `write_failed` / `switch_failed` | flash problem; the running version is untouched |
 
-If the connection breaks while the body is sent, nothing is changed. After a 200 the client should wait for the Box to go quiet and come back, read `fw` from `GET /api/relay`, and wait about a minute more: a version that fails within 45 s of starting is replaced by the old one by the bootloader.
+If the connection breaks while the body is sent, nothing is changed. After a 200 the client should wait for the Box to go quiet and come back, read `fw` from `GET /api/relay`, and wait: a version that is not healthy within about 2 minutes of starting is replaced by the old one. (ToneStrand watches for one minute, then reports; `GET /api/update` shows `state` `pending` until the version has confirmed itself.)

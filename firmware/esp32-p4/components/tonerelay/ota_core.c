@@ -129,6 +129,20 @@ size_t ota_hex_len(const char *hex)
     return n;
 }
 
+ota_trial_verdict_t ota_trial_step(ota_trial_t *t, bool healthy, uint32_t elapsed_s)
+{
+    t->good_in_a_row = healthy ? t->good_in_a_row + 1 : 0;
+    if (elapsed_s >= OTA_CONFIRM_AFTER_S && t->good_in_a_row >= OTA_GOOD_IN_A_ROW) {
+        return OTA_TRIAL_CONFIRM;
+    }
+    return elapsed_s >= OTA_GIVE_UP_S ? OTA_TRIAL_ROLLBACK : OTA_TRIAL_WAIT;
+}
+
+bool ota_healthy(bool http_ok, bool sta_was_up, bool sta_up)
+{
+    return http_ok && (!sta_was_up || sta_up);
+}
+
 bool ota_hex_decode(const char *hex, uint8_t *out, size_t n)
 {
     if (!hex || ota_hex_len(hex) != 2 * n) {

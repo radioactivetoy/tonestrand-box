@@ -101,6 +101,7 @@ void tonerelay_http_start(void);
 
 /* Updates over Wi-Fi (ota.c, docs/ota-protocol.md) */
 void tonerelay_ota_register(void *httpd_handle); /* an httpd_handle_t: POST/GET /api/update */
+void *tonerelay_http_handle(void); /* http.c: the web server (an httpd_handle_t), NULL before it has started */
 void tonerelay_ota_start(void); /* after the Box has started: confirms the running version once it has shown it works, or lets the bootloader go back */
 const char *tonerelay_ota_version(void); /* the running firmware's version, e.g. "1.5.0" */
 

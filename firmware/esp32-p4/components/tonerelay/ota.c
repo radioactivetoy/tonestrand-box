@@ -8,8 +8,8 @@
  *   - the image is an ESP32-P4 application of this project, not older than the running version, and fits the slot;
  *   - the image's SHA-256 is the one the client announced, and esp_ota_end accepts it (its own checksum and hash);
  *   - the announced SHA-256 carries a valid ECDSA P-256 signature of the key built into this firmware (ota_pubkey.pem).
- * The new version then starts as "pending": it confirms itself after it has run for CONFIRM_AFTER_S seconds (tonerelay_ota_start). A crash,
- * a watchdog reset or a power loss before that makes the bootloader go back to the old slot (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE).
+ * The new version then starts as "pending" and must prove itself healthy (see trial_task) before it confirms. A crash, a watchdog reset, a power
+ * loss, or a trial that never gets healthy makes the bootloader go back to the old slot (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE).
  */
 #include <stdatomic.h>
 #include <stdio.h>
@@ -21,6 +21,9 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
+#include "esp_task_wdt.h"
+#include "esp_wifi.h"
+#include "nvs.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -32,7 +35,9 @@
 
 #define TAG "tr_ota"
 #define CHUNK 4096
-#define CONFIRM_AFTER_S 45
+#define TRIAL_WDT_S 20 /* during the trial a hung core resets the Box after this long (afterwards the normal setting, which only warns) */
+#define TRIAL_POLL_MS 5000
+#define NVS_NS "otastate"
 #define MIN_FREE_INTERNAL (48 * 1024)
 #define SIG_MAX 80 /* a DER ECDSA P-256 signature is at most 72 bytes */
 
@@ -111,6 +116,31 @@ static void restart_task(void *arg)
 #endif
     ESP_LOGW(TAG, "restarting into the new version");
     esp_restart();
+}
+
+/* Whether the router was joined when the update was taken, kept for the new version's trial (the old version writes it, the new one reads and erases it). */
+static void save_sta_state(bool up)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "sta_up", up ? 1 : 0);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static bool take_sta_state(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_get_u8(h, "sta_up", &v) == ESP_OK) {
+            nvs_erase_key(h, "sta_up");
+            nvs_commit(h);
+        }
+        nvs_close(h);
+    }
+    return v != 0;
 }
 
 static esp_err_t update_post(httpd_req_t *req)
@@ -251,6 +281,7 @@ static esp_err_t update_post(httpd_req_t *req)
         ret = reply(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"switch_failed\"}");
         goto done;
     }
+    save_sta_state(tonerelay_wifi_sta_up()); /* the new version is judged against this: it must join the router if this one had */
     s_restarting = true;
     ret = reply(req, "200 OK", "{\"ok\":true,\"restarting\":true}");
     xTaskCreate(restart_task, "ota_restart", 4096, NULL, 5, NULL);
@@ -301,18 +332,87 @@ void tonerelay_ota_register(void *handle)
     httpd_register_uri_handler(srv, &get);
 }
 
-/* A freshly installed version is "pending verify". It confirms itself after it has run for a while with Wi-Fi and the web server up, so a
- * version that crashes at start-up (or hangs until the watchdog resets it) is left by the bootloader for the old one. */
-static void confirm_task(void *arg)
+/* A freshly installed version is "pending verify" and on trial. It confirms itself only when it has been healthy, not merely when it has run:
+ * every few seconds the web server's own task must run a job we queue, and the router must be joined if it was when the update was taken (a router
+ * that is off during the update does not count against a good version). After OTA_CONFIRM_AFTER_S seconds and a few healthy reports in a row it
+ * confirms; if it has not got there after OTA_GIVE_UP_S, it marks itself bad and the bootloader returns to the old version. During the trial the
+ * task watchdog also resets the Box when a core hangs (in normal running it only warns), and a reset before confirming goes back to the old version. */
+static volatile bool s_probe_ran;
+
+static void probe_job(void *arg)
 {
     (void)arg;
-    vTaskDelay(pdMS_TO_TICKS(CONFIRM_AFTER_S * 1000));
-    esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
-    ESP_LOGI(TAG, "new version confirmed after %d s: %s", CONFIRM_AFTER_S, esp_err_to_name(e));
-    vTaskDelete(NULL);
+    s_probe_ran = true;
+}
+
+static bool http_answers(void)
+{
+    httpd_handle_t h = (httpd_handle_t)tonerelay_http_handle();
+    if (!h) {
+        return false;
+    }
+    s_probe_ran = false;
+    if (httpd_queue_work(h, probe_job, NULL) != ESP_OK) {
+        return false;
+    }
+    for (int i = 0; i < 30 && !s_probe_ran; i++) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return s_probe_ran;
+}
+
+static void set_task_wdt(uint32_t seconds, bool panic)
+{
+    const esp_task_wdt_config_t c = {.timeout_ms = seconds * 1000, .idle_core_mask = (1u << portNUM_PROCESSORS) - 1, .trigger_panic = panic};
+    esp_err_t e = esp_task_wdt_reconfigure(&c);
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "task watchdog setting (%u s, panic %d): %s", (unsigned)seconds, (int)panic, esp_err_to_name(e));
+    }
+}
+
+static void trial_task(void *arg)
+{
+    bool sta_was_up = arg != NULL;
+    set_task_wdt(TRIAL_WDT_S, true);
+    int64_t t0 = esp_timer_get_time();
+    ota_trial_t trial = {0};
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(TRIAL_POLL_MS));
+        uint32_t secs = (uint32_t)((esp_timer_get_time() - t0) / 1000000);
+        bool http_ok = http_answers();
+        bool sta_up = tonerelay_wifi_sta_up();
+        bool healthy = ota_healthy(http_ok, sta_was_up, sta_up);
+        if (!healthy) {
+            ESP_LOGW(TAG, "trial at %u s: not healthy (web server %s, router joined %s, was joined before the update: %s)", (unsigned)secs,
+                     http_ok ? "ok" : "NOT answering", sta_up ? "yes" : "no", sta_was_up ? "yes" : "no");
+        }
+        ota_trial_verdict_t v = ota_trial_step(&trial, healthy, secs);
+        if (v == OTA_TRIAL_CONFIRM) {
+            esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
+            set_task_wdt(CONFIG_ESP_TASK_WDT_TIMEOUT_S, false);
+            ESP_LOGI(TAG, "new version healthy for %u s: confirmed (%s)", (unsigned)secs, esp_err_to_name(e));
+            vTaskDelete(NULL);
+        }
+        if (v == OTA_TRIAL_ROLLBACK) {
+            ESP_LOGE(TAG, "new version not healthy after %u s: going back to the old one", (unsigned)secs);
+#if CONFIG_TONERELAY_AUDIO
+            tonerelay_audcap_prepare_restart();
+#endif
+            esp_ota_mark_app_invalid_rollback_and_reboot();
+            esp_restart(); /* only when the call above could not */
+        }
+    }
 }
 
 #if CONFIG_TONERELAY_OTA_BROKEN_TEST
+static void hang_forever(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
 static void broken_task(void *arg)
 {
     (void)arg;
@@ -320,17 +420,26 @@ static void broken_task(void *arg)
 #if CONFIG_TONERELAY_OTA_BROKEN_TEST == 1
     ESP_LOGE(TAG, "OTA test: crashing on purpose");
     abort();
-#else
-    ESP_LOGE(TAG, "OTA test: hanging on purpose (the task watchdog resets the Box)");
+#elif CONFIG_TONERELAY_OTA_BROKEN_TEST == 2
+    ESP_LOGE(TAG, "OTA test: one core hangs on purpose (the task watchdog resets the Box)");
     for (;;) {
         __asm__ volatile("nop");
     }
+#elif CONFIG_TONERELAY_OTA_BROKEN_TEST == 3
+    ESP_LOGE(TAG, "OTA test: the web server's task hangs on purpose (the trial sees no answer)");
+    httpd_queue_work((httpd_handle_t)tonerelay_http_handle(), hang_forever, NULL);
+    vTaskDelete(NULL);
+#else
+    ESP_LOGE(TAG, "OTA test: Wi-Fi switched off on purpose (the trial sees no router)");
+    esp_wifi_stop();
+    vTaskDelete(NULL);
 #endif
 }
 #endif
 
 void tonerelay_ota_start(void)
 {
+    bool sta_was_up = take_sta_state(); /* always erased, so an old note never judges a later version */
 #if CONFIG_TONERELAY_OTA_BROKEN_TEST
     ESP_LOGE(TAG, "THIS BUILD IS BROKEN ON PURPOSE (mode %d): it must not stay installed", CONFIG_TONERELAY_OTA_BROKEN_TEST);
     xTaskCreate(broken_task, "ota_broken", 3072, NULL, configMAX_PRIORITIES - 1, NULL);
@@ -341,8 +450,8 @@ void tonerelay_ota_start(void)
         ESP_LOGW(TAG, "%s started as NEW: the bootloader has no rollback (flash with the release's bootloader.bin)", tonerelay_ota_version());
     }
     if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
-        ESP_LOGW(TAG, "%s is a new version on trial: it confirms itself in %d s, or the Box goes back to the old one", tonerelay_ota_version(),
-                 CONFIRM_AFTER_S);
-        xTaskCreate(confirm_task, "ota_confirm", 3072, NULL, 3, NULL);
+        ESP_LOGW(TAG, "%s is a new version on trial: it confirms itself after %d s if it stays healthy, or the Box goes back to the old one",
+                 tonerelay_ota_version(), OTA_CONFIRM_AFTER_S);
+        xTaskCreate(trial_task, "ota_trial", 4096, sta_was_up ? (void *)1 : NULL, 3, NULL);
     }
 }

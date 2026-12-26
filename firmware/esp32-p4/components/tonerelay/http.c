@@ -567,6 +567,13 @@ static esp_err_t ws_handler(httpd_req_t *req)
     return err;
 }
 
+static httpd_handle_t s_http_srv;
+
+void *tonerelay_http_handle(void)
+{
+    return s_http_srv;
+}
+
 void tonerelay_http_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -590,6 +597,7 @@ void tonerelay_http_start(void)
         ESP_LOGE(TAG, "httpd_start failed");
         return;
     }
+    s_http_srv = srv;
 
     const httpd_uri_t info = {
         .uri = "/api/info",

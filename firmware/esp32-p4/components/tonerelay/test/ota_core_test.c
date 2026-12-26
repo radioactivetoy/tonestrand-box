@@ -52,6 +52,26 @@ int main(void)
     assert(ota_hex_decode("00FfA5c3", b, 4) && b[0] == 0 && b[1] == 0xff && b[2] == 0xa5 && b[3] == 0xc3);
     assert(!ota_hex_decode("00ff", b, 4) && !ota_hex_decode("00ff00ff0", b, 4));
 
+    /* the trial */
+    ota_trial_t t = {0};
+    assert(ota_trial_step(&t, true, 5) == OTA_TRIAL_WAIT);
+    assert(ota_trial_step(&t, true, 10) == OTA_TRIAL_WAIT);
+    assert(ota_trial_step(&t, true, 15) == OTA_TRIAL_WAIT); /* healthy but too early */
+    assert(ota_trial_step(&t, true, 45) == OTA_TRIAL_CONFIRM);
+    t = (ota_trial_t){0};
+    for (uint32_t s = 5; s < 45; s += 5) {
+        assert(ota_trial_step(&t, s != 35, s) == OTA_TRIAL_WAIT); /* a bad report at 35 starts the count again */
+    }
+    assert(ota_trial_step(&t, true, 45) == OTA_TRIAL_WAIT); /* 40 and 45: two in a row */
+    assert(ota_trial_step(&t, true, 50) == OTA_TRIAL_CONFIRM);
+    t = (ota_trial_t){0};
+    assert(ota_trial_step(&t, false, 100) == OTA_TRIAL_WAIT); /* never healthy: waits, then gives up */
+    assert(ota_trial_step(&t, false, OTA_GIVE_UP_S - 1) == OTA_TRIAL_WAIT);
+    assert(ota_trial_step(&t, false, OTA_GIVE_UP_S) == OTA_TRIAL_ROLLBACK);
+    t = (ota_trial_t){0};
+    assert(ota_trial_step(&t, true, 100) == OTA_TRIAL_WAIT && ota_trial_step(&t, true, 105) == OTA_TRIAL_WAIT && ota_trial_step(&t, true, 110) == OTA_TRIAL_CONFIRM);
+    assert(ota_healthy(true, true, true) && ota_healthy(true, false, false) && !ota_healthy(true, true, false) && !ota_healthy(false, false, true));
+
     puts("ota_core: ok");
     return 0;
 }
