@@ -14,7 +14,7 @@ app such as OnSong can change presets on the pedal.
 Hardware: a [Waveshare ESP32-P4-NANO](https://www.waveshare.com/esp32-p4-nano.htm?sku=29026) (an ESP32-P4 that talks to the pedal over USB-A, plus an ESP32-C6
 that does Wi-Fi and Bluetooth).
 
-**Latest release: [1.4.0](https://github.com/radioactivetoy/tonestrand-box/releases/latest)** (records the pedal's audio for ToneStrand's assistant: [see Listening](#listening-the-pedals-audio-since-140)). Install it from your browser at
+**Latest release: [1.4.1](https://github.com/radioactivetoy/tonestrand-box/releases/latest)** (the Wi-Fi settings need the token; 1.4.0 added recording the pedal's audio for ToneStrand's assistant: [see Listening](#listening-the-pedals-audio-since-140)). Install it from your browser at
 **https://radioactivetoy.github.io/tonestrand-box/** (desktop Chrome or Edge, about 2 minutes), or with `espflash` ([flashing](docs/flashing.md)).
 
 ## What is different from the Helrig Box
@@ -43,7 +43,7 @@ The box can record a short clip of the pedal's USB audio and hand it to ToneStra
 - **Two uses:** a riff you play (ToneStrand shows a countdown, then "play now"), and a quiet test sweep the box plays into the pedal's USB input (hard limit -24 dBFS; ToneStrand asks you first and switches the Input block and back). ToneStrand fetches the clip in pieces while the box is still recording, and measures loudness, frequency response, dynamics, noise and distortion. The assistant gets numbers, never the audio.
 - **Editing keeps working** during a recording; nothing is written to the pedal and your presets are not touched.
 - **You need:** box firmware 1.4.0 or newer and ToneStrand 1.2.0 or newer. It is on in the normal firmware, but nothing runs until ToneStrand asks. Tried on one board with an HX Stomp; other pedals are not tested.
-- **After updating the box, switch its power off and on once** (see the known issue below).
+- **After updating the box, check that ToneStrand reaches the pedal**; if it does not, see the known issue below.
 - Protocol for developers: [audio-capture-protocol.md](firmware/docs/audio-capture-protocol.md); bench tests: [audio-test.md](docs/dev/audio-test.md). How to use it in the app: ToneStrand's [docs/EARS.md](https://github.com/radioactivetoy/ToneStrand/blob/main/docs/EARS.md).
 
 ## Status, honestly
@@ -52,11 +52,10 @@ Verified on one board with an HX Stomp and ToneStrand (18 Nov 2026): the firmwar
 the C6 reports firmware 2.12.13, the Wi-Fi scan lists networks, the box joins Wi-Fi, ToneStrand finds and pairs it, the test page passes and live editing works, over
 your Wi-Fi **and over the box's own network (direct mode, with a password)**, and ToneStrand follows the box between the two.
 
-**Known issue (1.4.0):** after a restart or update of the Box that leaves the pedal powered, the pedal's editing channel can stop answering until the Box's power is switched off and on (or the pedal's USB cable is replugged); see [status](docs/status.md).
+**Known issue (1.4.0, 1.4.1):** after the Box restarts or is updated, the pedal's editing channel can stop answering. Unplug the pedal's USB cable and plug it in again, or take all power off the Box and switch it on. Closing ToneStrand first does not avoid it; see [status](docs/status.md).
 
 **Not tested:** Bluetooth MIDI from a phone, tablet or Mac (the box advertises; nothing has paired with it on this fork), other pedals than the HX Stomp, other boards.
-Guides inherited from the Helrig Box and not yet repeated on this fork say so. There are also known security limitations (the box's Wi-Fi setup commands are not
-protected by pairing, and the setup page uses plain HTTP): read [docs/status.md](docs/status.md) before relying on it.
+Guides inherited from the Helrig Box and not yet repeated on this fork say so. There are also known security limitations (the setup page uses plain HTTP, and the editing traffic is not encrypted): read [docs/status.md](docs/status.md) before relying on it.
 
 ## Get one running
 
