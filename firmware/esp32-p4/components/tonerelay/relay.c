@@ -629,6 +629,99 @@ static esp_err_t relay_api(httpd_req_t *req)
     return httpd_resp_sendstr(req, out);
 }
 
+/* -- Bluetooth MIDI switch ------------------------------------------------------------------- */
+
+/* Whether Bluetooth MIDI is on. OFF unless somebody switched it on (also on a box updated from a release that always had it on): while it
+ * is off the Bluetooth stack is not started and the box does not advertise. Kept in NVS; a change takes effect at the next start, so
+ * setting it restarts the box. */
+#define NVS_BLE_KEY "ble_midi"
+#if CONFIG_TONERELAY_BLE_MIDI
+#define BLE_SUPPORTED 1
+#else
+#define BLE_SUPPORTED 0
+#endif
+
+bool tonerelay_ble_midi_enabled(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u8(h, NVS_BLE_KEY, &v) != ESP_OK) {
+            v = 0;
+        }
+        nvs_close(h);
+    }
+    return v != 0;
+}
+
+static bool ble_midi_save(bool on)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    bool ok = nvs_set_u8(h, NVS_BLE_KEY, on ? 1 : 0) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+static void ble_restart_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(800)); /* the reply goes out first */
+    ESP_LOGW(TAG, "restarting to apply the Bluetooth MIDI setting (no pedal session is open)");
+    esp_restart();
+}
+
+/* GET /api/ble: {"ok":true,"enabled":..,"running":..}. POST /api/ble {"on":true|false} with the token: saves the setting and restarts the box
+ * (after the reply), unless it is already so. Refused with 409 while anything holds the pedal (a client or the box's own session): the
+ * restart must not cut a pedal session, and the caller disconnects first. */
+static esp_err_t ble_api(httpd_req_t *req)
+{
+    bool enabled = tonerelay_ble_midi_enabled();
+    bool restarting = false;
+    if (req->method == HTTP_POST) {
+        if (!token_ok(req)) {
+            return json_reply(req, "401 Unauthorized", "{\"ok\":false,\"error\":\"unauthorized\"}");
+        }
+        char body[64];
+        size_t want = req->content_len;
+        if (want == 0 || want >= sizeof(body)) {
+            return json_reply(req, "400 Bad Request", "{\"ok\":false,\"error\":\"bad_request\"}");
+        }
+        size_t got = 0;
+        while (got < want) {
+            int n = httpd_req_recv(req, body + got, want - got);
+            if (n <= 0) {
+                return json_reply(req, "400 Bad Request", "{\"ok\":false,\"error\":\"bad_request\"}");
+            }
+            got += (size_t)n;
+        }
+        body[got] = 0;
+        int on = parse_on(body);
+        if (on < 0) {
+            return json_reply(req, "400 Bad Request", "{\"ok\":false,\"error\":\"bad_request\"}");
+        }
+        if (!BLE_SUPPORTED) {
+            return json_reply(req, "501 Not Implemented", "{\"ok\":false,\"error\":\"unsupported\"}");
+        }
+        if ((on != 0) != enabled) {
+            if (s_active || helix_usb_claimed()) {
+                return json_reply(req, "409 Conflict", "{\"ok\":false,\"error\":\"busy\"}");
+            }
+            if (!ble_midi_save(on != 0)) {
+                return json_reply(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"save_failed\"}");
+            }
+            enabled = on != 0;
+            restarting = xTaskCreate(ble_restart_task, "ble_rst", 3072, NULL, 5, NULL) == pdPASS;
+        }
+    }
+    char out[120];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"supported\":%s,\"enabled\":%s,\"running\":%s,\"restarting\":%s}", BLE_SUPPORTED ? "true" : "false", enabled ? "true" : "false",
+             tonerelay_midi_ble_up() ? "true" : "false", restarting ? "true" : "false");
+    return json_reply(req, "200 OK", out);
+}
+
 /* -- pairing: how a client gets the token ---------------------------------------------------- */
 
 /* The token must not be readable by whoever is on the network, so it is handed out only to a client that asked for it and only
@@ -717,4 +810,8 @@ void tonerelay_relay_register(httpd_handle_t srv)
     const httpd_uri_t pair_post = {.uri = "/api/pair", .method = HTTP_POST, .handler = pair_api};
     httpd_register_uri_handler(srv, &pair_get);
     httpd_register_uri_handler(srv, &pair_post);
+    const httpd_uri_t ble_get = {.uri = "/api/ble", .method = HTTP_GET, .handler = ble_api};
+    const httpd_uri_t ble_post = {.uri = "/api/ble", .method = HTTP_POST, .handler = ble_api};
+    httpd_register_uri_handler(srv, &ble_get);
+    httpd_register_uri_handler(srv, &ble_post);
 }
