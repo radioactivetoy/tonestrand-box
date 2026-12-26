@@ -1367,6 +1367,7 @@ static volatile bool s_rst_close; /* close the session before a restart the Box 
 static RTC_NOINIT_ATTR uint32_t s_sw_magic;
 static RTC_NOINIT_ATTR uint32_t s_sw[4]; /* tidy, tidy_full, boot_close, restart_close */
 static void sw_save(void);
+static volatile uint32_t s_rst_wait_ms = 3000; /* after the close, before esp_restart: time for the pedal to finish tearing the session down (POST /api/audio/tidy?restart_wait=ms) */
 static volatile bool s_tidy_hold; /* a restart is closing the session: the tidy of the client that was dropped stays out of it */
 
 /* Sends the handshake once and waits for any answer. */
@@ -1622,6 +1623,9 @@ void tonerelay_audcap_prepare_restart(void)
     }
     s_rst_st.at_s = (uint32_t)(esp_timer_get_time() / 1000000);
     s_rst_st.took_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    if (prc == 0 && s_rst_wait_ms) {
+        vTaskDelay(pdMS_TO_TICKS(s_rst_wait_ms > 15000 ? 15000 : s_rst_wait_ms));
+    }
     s_rst_rtc[0] = prc == 0;
     s_rst_rtc[1] = dropped;
     s_rst_rtc[2] = s_rst_st.took_ms;
@@ -1732,11 +1736,11 @@ static int tidy_json(char *out, size_t cap, bool leading_comma)
     }
     int n = snprintf(out, cap,
                      "%s\"tidy\":{\"on\":%s,\"full\":%s,\"clients_gone\":%lu,\"while_off\":%lu,\"started\":%lu,\"ran\":%lu,\"skipped\":%lu,"
-                     "\"last\":\"%s\",\"last_started_s\":%lu,\"last_finished_s\":%lu,\"boot_close\":{\"on\":%s,\"done\":%lu,\"answered_after\":%lu,\"gate_open\":%s,\"clients_waited\":%lu,\"longest_wait_ms\":%lu},\"restart_close\":{\"on\":%s,\"calls\":%lu,\"ran\":%lu,\"dropped_client\":%lu,\"at_s\":%lu,\"took_ms\":%lu},\"restart_close_prev\":%s,\"real_answer\":%s,\"frames_lost\":%lu,\"drained\":{\"n\":%lu,\"bytes\":%lu,\"from_1001\":%lu,\"from_1002\":%lu,\"from_1080\":%lu,\"last\":\"",
+                     "\"last\":\"%s\",\"last_started_s\":%lu,\"last_finished_s\":%lu,\"boot_close\":{\"on\":%s,\"done\":%lu,\"answered_after\":%lu,\"gate_open\":%s,\"clients_waited\":%lu,\"longest_wait_ms\":%lu},\"restart_close\":{\"on\":%s,\"wait_ms\":%lu,\"calls\":%lu,\"ran\":%lu,\"dropped_client\":%lu,\"at_s\":%lu,\"took_ms\":%lu},\"restart_close_prev\":%s,\"real_answer\":%s,\"frames_lost\":%lu,\"drained\":{\"n\":%lu,\"bytes\":%lu,\"from_1001\":%lu,\"from_1002\":%lu,\"from_1080\":%lu,\"last\":\"",
                      leading_comma ? "," : "", s_tidy ? "true" : "false", s_tidy_full ? "true" : "false", (unsigned long)s_tidy_st.calls,
                      (unsigned long)s_tidy_st.calls_off, (unsigned long)s_tidy_st.started, (unsigned long)s_tidy_st.ran,
                      (unsigned long)s_tidy_st.skipped, s_tidy_st.last, (unsigned long)s_tidy_st.last_at_s, (unsigned long)s_tidy_st.last_end_s,
-                     s_boot_close ? "true" : "false", (unsigned long)s_boot_st.done, (unsigned long)s_boot_st.answered, s_boot_gate ? "false" : "true", (unsigned long)s_boot_gate_waits, (unsigned long)s_boot_gate_max_ms, s_rst_close ? "true" : "false", (unsigned long)s_rst_st.calls,
+                     s_boot_close ? "true" : "false", (unsigned long)s_boot_st.done, (unsigned long)s_boot_st.answered, s_boot_gate ? "false" : "true", (unsigned long)s_boot_gate_waits, (unsigned long)s_boot_gate_max_ms, s_rst_close ? "true" : "false", (unsigned long)s_rst_wait_ms, (unsigned long)s_rst_st.calls,
                      (unsigned long)s_rst_st.ran, (unsigned long)s_rst_st.dropped, (unsigned long)s_rst_st.at_s, (unsigned long)s_rst_st.took_ms,
                      rcp, s_real_answer ? "true" : "false", (unsigned long)s_flog_lost, (unsigned long)s_dr_n, (unsigned long)s_dr_bytes,
                      (unsigned long)s_dr_src[0], (unsigned long)s_dr_src[1], (unsigned long)s_dr_src[2]);
@@ -1786,6 +1790,10 @@ static esp_err_t api_tidy(httpd_req_t *req)
         char rc[4] = "";
         if (httpd_query_key_value(q, "restart_close", rc, sizeof(rc)) == ESP_OK) {
             s_rst_close = rc[0] == '1';
+        }
+        char rw[8] = "";
+        if (httpd_query_key_value(q, "restart_wait", rw, sizeof(rw)) == ESP_OK) {
+            s_rst_wait_ms = (uint32_t)atoi(rw);
         }
         if (httpd_query_key_value(q, "boot", bo, sizeof(bo)) == ESP_OK) {
             s_boot_close = bo[0] != '0';
