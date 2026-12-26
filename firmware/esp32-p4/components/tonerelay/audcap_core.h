@@ -50,6 +50,14 @@ typedef struct {
 /* Appends whole frames from `src` (`bytes` long); returns the frames kept. Sets `full` when the store ran out. */
 uint32_t audcap_store_append(audcap_store_t *st, const uint8_t *src, uint32_t bytes);
 
+/* Which channels a client wants stored: "1256" (digits 1 to 8, any order, repeats allowed) gives the mask with bit 0 for channel 1. An empty
+ * string, anything but the digits 1 to 8, or more than 8 characters gives 0 (not valid). */
+uint32_t audcap_channel_mask(const char *s);
+
+/* Like audcap_store_append, but keeps only the channels listed in `sel` (`nsel` indexes, ascending, from 0) of each frame of `src_frame_bytes`
+ * (4 bytes a channel). The store's frame_bytes must be nsel * 4. Returns the frames kept. */
+uint32_t audcap_store_append_sel(audcap_store_t *st, const uint8_t *src, uint32_t bytes, uint32_t src_frame_bytes, const uint8_t *sel, uint32_t nsel);
+
 /* How a 24-bit sample sits in its 4-byte little-endian slot. */
 typedef enum {
     AUDCAP_ALIGN_UNKNOWN = 0, /* silence, or no pattern: treated as left */
@@ -84,6 +92,39 @@ void audcap_pair_chunk(uint8_t *out, const uint8_t *data, uint32_t first, uint32
 /* The same two channels as packed 24-bit signed little-endian samples, interleaved left, right (6 bytes a frame). */
 void audcap_pair_chunk24(uint8_t *out, const uint8_t *data, uint32_t first, uint32_t n, uint32_t nch, uint32_t ch, audcap_align_t a);
 
+/* One channel alone as packed 24-bit signed little-endian samples (3 bytes a frame). Never reads outside channel `ch`'s own slot. */
+void audcap_mono_chunk24(uint8_t *out, const uint8_t *data, uint32_t first, uint32_t n, uint32_t nch, uint32_t ch, audcap_align_t a);
+
+/* ---- live level meter (revision 3) ------------------------------------------------------------------------------------------------
+ * No clip is kept. The USB callback feeds frames into blocks of `block_frames` (100 ms); each finished block (peak and sum of squares per
+ * kept channel, in integers: the P4 has no double FPU) goes into a small ring that the HTTP handler reads. Plain C, runs on a PC. */
+#define AUDCAP_METER_CH 8
+#define AUDCAP_METER_RING 32 /* 3.2 s of blocks: a client that asks every 100 to 500 ms never misses one */
+
+typedef struct {
+    uint32_t seq;                    /* number of this block, from 0 */
+    uint32_t frames;                 /* frames in it (block_frames when finished) */
+    uint32_t peak[AUDCAP_METER_CH];  /* largest absolute sample, 2^31 = full scale */
+    uint64_t sumsq[AUDCAP_METER_CH]; /* sum of (sample >> 12)^2, as audcap_levels */
+} audcap_meter_block_t;
+
+typedef struct {
+    uint32_t block_frames;
+    uint32_t nsel;
+    uint8_t sel[AUDCAP_METER_CH]; /* channels measured: indexes in the pedal's frame, ascending */
+    audcap_meter_block_t cur;
+    audcap_meter_block_t ring[AUDCAP_METER_RING];
+    volatile uint32_t done; /* finished blocks so far = the next block's number */
+} audcap_meter_t;
+
+void audcap_meter_init(audcap_meter_t *m, uint32_t block_frames, const uint8_t *sel, uint32_t nsel);
+/* Whole frames of `src_frame_bytes` (4 bytes a channel, the 24 bits at the top as the Stomp sends them). */
+void audcap_meter_feed(audcap_meter_t *m, const uint8_t *src, uint32_t bytes, uint32_t src_frame_bytes);
+/* Copies finished blocks numbered `since` or later (at most `max`, oldest first) to `out`. `*lost` is how many the ring no longer holds (asked
+ * for before its oldest). Returns the count copied. A block overwritten while it was being copied is dropped and counted as lost. */
+uint32_t audcap_meter_read(const audcap_meter_t *m, uint32_t since, audcap_meter_block_t *out, uint32_t max, uint32_t *lost);
+/* dBFS of channel slot `k` of a finished block (-200 for silence), as audcap_levels would give for the same frames. */
+void audcap_meter_db(const audcap_meter_block_t *b, uint32_t k, double *peak_db, double *rms_db);
 
 /* The editing-channel probe's result, as the JSON fragment `"editing_probe":{...}` (pure so a host test checks it). */
 typedef struct {

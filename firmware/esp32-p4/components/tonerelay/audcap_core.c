@@ -74,6 +74,46 @@ uint32_t audcap_store_append(audcap_store_t *st, const uint8_t *src, uint32_t by
     return n;
 }
 
+uint32_t audcap_channel_mask(const char *s)
+{
+    uint32_t m = 0;
+    size_t n = s ? strlen(s) : 0;
+    if (n == 0 || n > 8) {
+        return 0;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] < '1' || s[i] > '8') {
+            return 0;
+        }
+        m |= 1u << (s[i] - '1');
+    }
+    return m;
+}
+
+uint32_t audcap_store_append_sel(audcap_store_t *st, const uint8_t *src, uint32_t bytes, uint32_t src_frame_bytes, const uint8_t *sel, uint32_t nsel)
+{
+    if (!st->data || st->frame_bytes != nsel * 4 || src_frame_bytes == 0 || nsel == 0) {
+        return 0;
+    }
+    uint32_t n = bytes / src_frame_bytes;
+    uint32_t room = st->cap_frames - st->frames;
+    if (n > room) {
+        n = room;
+        st->full = true;
+    }
+    uint8_t *dst = st->data + (size_t)st->frames * st->frame_bytes;
+    for (uint32_t i = 0; i < n; i++, src += src_frame_bytes) {
+        for (uint32_t k = 0; k < nsel; k++, dst += 4) {
+            memcpy(dst, src + (size_t)sel[k] * 4, 4);
+        }
+    }
+    st->frames += n;
+    if (st->frames >= st->cap_frames) {
+        st->full = true;
+    }
+    return n;
+}
+
 audcap_align_t audcap_detect_align(const uint8_t *data, uint32_t frames, uint32_t nch, uint32_t *low_nonzero, uint32_t *top_bad)
 {
     size_t slots = (size_t)frames * nch;
@@ -247,6 +287,95 @@ void audcap_pair_chunk24(uint8_t *out, const uint8_t *data, uint32_t first, uint
             o[2] = (uint8_t)(v >> 24);
         }
     }
+}
+
+void audcap_mono_chunk24(uint8_t *out, const uint8_t *data, uint32_t first, uint32_t n, uint32_t nch, uint32_t ch, audcap_align_t a)
+{
+    if (a != AUDCAP_ALIGN_RIGHT) {
+        const uint8_t *src = data + ((size_t)first * nch + ch) * 4;
+        const size_t stride = (size_t)nch * 4;
+        for (uint32_t i = 0; i < n; i++, src += stride, out += 3) {
+            out[0] = src[1];
+            out[1] = src[2];
+            out[2] = src[3];
+        }
+        return;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t v = (uint32_t)audcap_sample(data, nch, first + i, ch, a);
+        out[i * 3] = (uint8_t)(v >> 8);
+        out[i * 3 + 1] = (uint8_t)(v >> 16);
+        out[i * 3 + 2] = (uint8_t)(v >> 24);
+    }
+}
+
+void audcap_meter_init(audcap_meter_t *m, uint32_t block_frames, const uint8_t *sel, uint32_t nsel)
+{
+    memset(m, 0, sizeof(*m));
+    m->block_frames = block_frames ? block_frames : 4800;
+    m->nsel = nsel > AUDCAP_METER_CH ? AUDCAP_METER_CH : nsel;
+    memcpy(m->sel, sel, m->nsel);
+}
+
+void audcap_meter_feed(audcap_meter_t *m, const uint8_t *src, uint32_t bytes, uint32_t src_frame_bytes)
+{
+    if (src_frame_bytes == 0 || m->nsel == 0) {
+        return;
+    }
+    for (uint32_t n = bytes / src_frame_bytes; n > 0; n--, src += src_frame_bytes) {
+        for (uint32_t k = 0; k < m->nsel; k++) {
+            uint32_t w;
+            memcpy(&w, src + (size_t)m->sel[k] * 4, 4);
+            int32_t v = (int32_t)w;
+            uint32_t a = v < 0 ? (uint32_t)0 - (uint32_t)v : (uint32_t)v;
+            if (a > m->cur.peak[k]) {
+                m->cur.peak[k] = a;
+            }
+            int32_t t = v >> 12;
+            m->cur.sumsq[k] += (uint64_t)((int64_t)t * t);
+        }
+        if (++m->cur.frames >= m->block_frames) {
+            uint32_t seq = m->done;
+            m->cur.seq = seq;
+            m->ring[seq % AUDCAP_METER_RING] = m->cur;
+            memset(&m->cur, 0, sizeof(m->cur));
+            __sync_synchronize();
+            m->done = seq + 1;
+        }
+    }
+}
+
+uint32_t audcap_meter_read(const audcap_meter_t *m, uint32_t since, audcap_meter_block_t *out, uint32_t max, uint32_t *lost)
+{
+    uint32_t done = m->done, got = 0, skipped = 0;
+    __sync_synchronize();
+    uint32_t oldest = done > AUDCAP_METER_RING ? done - AUDCAP_METER_RING : 0;
+    if (since < oldest) {
+        skipped = oldest - since;
+        since = oldest;
+    }
+    for (uint32_t s = since; s < done && got < max; s++) {
+        audcap_meter_block_t b = m->ring[s % AUDCAP_METER_RING];
+        __sync_synchronize();
+        if (m->done - s > AUDCAP_METER_RING || b.seq != s) { /* the writer came round while this was copied */
+            skipped++;
+            continue;
+        }
+        out[got++] = b;
+    }
+    if (lost) {
+        *lost = skipped;
+    }
+    return got;
+}
+
+void audcap_meter_db(const audcap_meter_block_t *b, uint32_t k, double *peak_db, double *rms_db)
+{
+    double pk = (double)b->peak[k] / 2147483648.0;
+    *peak_db = pk > 0 ? 20.0 * log10(pk) : -200.0;
+    double ms = b->frames ? (double)b->sumsq[k] / (double)b->frames / (524288.0 * 524288.0) : 0;
+    double rms = sqrt(ms);
+    *rms_db = rms > 0 ? 20.0 * log10(rms) : -200.0;
 }
 
 void audcap_probe_stage(audcap_probe_t *p, const char *name, bool answered)

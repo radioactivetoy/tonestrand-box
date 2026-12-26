@@ -12,7 +12,7 @@ Last updated 26 Dec 2026 (release 1.4.2). "Verified" means we did it on our boar
 | C6 co-processor firmware after boot | 2.12.13 (host side 2.12.0) |
 | Wi-Fi scan | Lists networks (it was empty before the fix) |
 | Join a home 2.4 GHz network | Works; the box answers on the LAN |
-| Bluetooth LE | Advertises |
+| Bluetooth LE | Off by default (switch, saved in the box; no stack started while off); advertises when switched on, and Wi-Fi gets slower (one run: ping 7 ms off, 48 ms on) |
 | Direct mode (BOOT held 2 to 4 s) with a secured own network (18 Nov 2026, 0.2.1) | Windows joins `ToneStrand Box e7f7c4` with the password, ToneStrand connects to the HX Stomp through the box, the test page passes and live editing works with no router. A first test (0.2.0) dropped the connection while the setup page was open, because it scanned for Wi-Fi; fixed in 0.2.1 |
 | Setting the box's network password from the setup page | Works |
 | Box's own network with the router off, held for several minutes of editing; box rejoins the router when the client leaves; setup page scan (0.3.0) | Works |
@@ -24,10 +24,11 @@ Last updated 26 Dec 2026 (release 1.4.2). "Verified" means we did it on our boar
 | Release build on stable Rust 1.100.0 and `esp-idf-sys` 0.38.1, flashed with `espflash` (23 Nov 2026, 1.3.0) | Clean boot, C6 2.12.13, joins Wi-Fi, Bluetooth advertises, web API answers, works with the pedal |
 | Release build 1.4.0 with audio recording (26 Dec 2026), flashed with `espflash` (app only, no erase) | Boots, `/api/relay` reports `audio` revision 2, pedal answers after the Box is power-cycled, Wi-Fi stable (0 drops), recording, live fetch and the sweep work with ToneStrand 1.2.0. Known issue: after a restart or update the pedal's editing channel can stop answering until the pedal's USB cable is replugged or all power is taken off the Box (also seen after a reset and a software restart in the 1.4.1 tests; closing ToneStrand first does not avoid it) |
 | Release build 1.4.2 (26 Dec 2026, CI build 7facb2a plus docs), flashed on the test board | The Box closes the editing session after every ToneStrand session: quick reconnects open first time; software restarts with ToneStrand connected (5 in a row on the bench build) leave the pedal answering. A RESET press or a crash with ToneStrand connected can still leave it silent (replug or take all power off the Box) |
+| Updates over Wi-Fi (26 Dec 2026, bench builds with the public test key, one Box, `3380faf` and `518666d`) | Cable move to the two-slot layout kept the settings and the Wi-Fi. An update over Wi-Fi was taken and confirmed after 56 to 57 s (the upload took 36 s). Refused with the Box unchanged: no token, a changed byte (`hash_mismatch`), a wrong signature (`bad_signature`), a file that is not an image (`not_an_image`, and `bad_size` for a very small one), and a recording running (`busy_pedal`). A version that aborts went back to the old one after 28 s; a version that hangs one core after 49 s (the task watchdog now resets during the trial); one that hangs the web server after 144 s (`last_trial` "web server not answering"); one that switches Wi-Fi off after 148 s ("router not joined"). A cable update after an update over Wi-Fi started the flashed version, and the full flash copy written back restored the Box. First round: a version that hung one core confirmed itself (the watchdog only warned and confirmation was a timer); fixed before this table was written (`d663c9c`). Not repeated on a second Box |
 
 ## Not tested yet
 
-- **Updates over Wi-Fi** (the two-slot layout, the signed image, the rollback to the old version): built and checked on a PC (tests for the image checks and the signature, CI build), not yet run on a Box.
+- **Updates over Wi-Fi with the release key and ToneStrand's window against a real Box**, and the cases with the router switched off (an update sent over the Box's own network, and the router going off right after an update). The tests below used bench builds with a public test key and curl.
 - Long editing sessions, and other pedals than the HX Stomp.
 - Pairing a phone, iPad or Mac for Bluetooth MIDI, and sending MIDI to the pedal.
 - An `httpd_uri handler execution failed` warning in the log: seen once, cause unknown.
@@ -40,6 +41,11 @@ Helix LT and HX Stomp tested upstream; Bluetooth MIDI with an HX Stomp, an iPad,
 
 - A release build made by GitHub Actions has not been through the pipeline yet (0.3.0 was built locally and published by hand); see [dev/releasing.md](dev/releasing.md).
 
+## Known issues
+
+- **The pedal can stay silent after a RESET press or a crash with ToneStrand connected** ("did not answer the opening handshake"). Replug the pedal's USB cable, or take all power off the Box and switch it on. Closing ToneStrand first, updates and restarts the Box makes itself do not cause it since 1.4.2. See [troubleshooting](troubleshooting.md).
+- An `httpd_uri handler execution failed` warning in the log was seen once; cause unknown.
+
 ## Known limitations (read before relying on it)
 
 Found in a code review of the changes and of the inherited firmware, 18 Nov 2026:
@@ -47,7 +53,7 @@ Found in a code review of the changes and of the inherited firmware, 18 Nov 2026
 - **The box's Wi-Fi settings were not protected (up to 1.4.0, fixed in 1.4.1).** The setup commands (`wifi_join`, `wifi_forget`, `wifi_ap_password`, `wifi_scan` through `/api/cmd`) answered to anyone who could reach the box, and so did the catalog upload and `/ws`. From 1.4.1 they need the pairing token, except for a device on the box's own network, which may set up Wi-Fi once that network has a password (the first step of setup now). Tested on our board with a build of this code (a refused `wifi_forget` from the home network, first setup after a factory reset, a scan that drops the PC, pairing). Details: `firmware/docs/raw-relay-protocol.md`, section 12.
 - **The setup page sends passwords in plain HTTP.** Both the home Wi-Fi password you type there and the box's own network password travel unencrypted on the network you are on.
 - **No encryption of the editing traffic.** Same as upstream: pairing proves who may connect, it does not encrypt.
-- **Bluetooth MIDI has no pairing window** (upstream): anyone in range can pair with the box. The link is encrypted once paired.
+- **Bluetooth MIDI has no pairing window** (upstream; it is off by default): while switched on, anyone in range can pair with the box. The link is encrypted once paired.
 - **Faster flashing from the page stalls** on this board (see above); the page stays at 115200.
 
 ## Planned
