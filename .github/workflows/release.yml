@@ -124,6 +124,19 @@ jobs:
           export LIBCLANG_PATH=$(ls -d /usr/lib/llvm-*/lib | tail -1)
           scripts/build.sh --release
 
+      - name: A deliberately broken build must contain its breakage (bench only)
+        if: env.BOX_OTA_BROKEN != ''
+        run: |
+          E=firmware/esp32-p4/target/riscv32imafc-esp-espidf/release/hxbridge-p4
+          case "$BOX_OTA_BROKEN" in
+            1) M="OTA test: crashing on purpose";;
+            2) M="OTA test: one core hangs on purpose";;
+            3) M="OTA test: the web server's task hangs on purpose";;
+            4) M="OTA test: Wi-Fi switched off on purpose";;
+          esac
+          strings -a "$E" | grep -q -F "$M" || { echo "The image does not contain '$M': the broken mode did not get into the build." >&2; exit 1; }
+          echo "found in the image: $M"
+
       - name: Package
         run: |
           . ~/.cargo/env

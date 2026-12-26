@@ -143,6 +143,38 @@ static bool take_sta_state(void)
     return v != 0;
 }
 
+/* Why the last trial ended, kept in the settings area so the version that runs afterwards (also the old one after a rollback) can report it in
+ * GET /api/update (`last_trial`). The firmware has no log to read on the Box, so this is the evidence. */
+static char s_last_trial[72];
+
+static void save_trial_note(const char *note)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_str(h, "trial", note);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static void load_trial_note(void)
+{
+    nvs_handle_t h;
+    size_t n = sizeof(s_last_trial);
+    s_last_trial[0] = 0;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_str(h, "trial", s_last_trial, &n) != ESP_OK) {
+            s_last_trial[0] = 0;
+        }
+        nvs_close(h);
+    }
+    for (char *c = s_last_trial; *c; c++) { /* it goes into a JSON string */
+        if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) {
+            *c = '_';
+        }
+    }
+}
+
 static esp_err_t update_post(httpd_req_t *req)
 {
     if (!tonerelay_origin_allowed(req)) {
@@ -314,12 +346,23 @@ static esp_err_t update_get(httpd_req_t *req)
      * works, but a version that fails to start is not undone. */
     const char *state = st == ESP_OTA_IMG_NEW ? "new" : st == ESP_OTA_IMG_PENDING_VERIFY ? "pending" : st == ESP_OTA_IMG_VALID ? "valid"
                         : st == ESP_OTA_IMG_INVALID ? "invalid" : st == ESP_OTA_IMG_ABORTED ? "aborted" : "undefined";
-    char b[360];
+    /* A slot the bootloader marked bad (a version that did not confirm itself): which version it held. */
+    char failed[40] = "";
+    const esp_partition_t *bad = esp_ota_get_last_invalid_partition();
+    esp_app_desc_t bad_desc;
+    if (bad && esp_ota_get_partition_description(bad, &bad_desc) == ESP_OK) {
+        for (size_t i = 0; i < sizeof(failed) - 1 && i < sizeof(bad_desc.version) && bad_desc.version[i]; i++) {
+            char c = bad_desc.version[i];
+            failed[i] = (c < 0x20 || c > 0x7e || c == '"' || c == '\\') ? '_' : c;
+        }
+    }
+    char b[560];
     snprintf(b, sizeof(b),
-             "{\"ok\":true,\"version\":1,\"fw\":\"%s\",\"slot\":\"%s\",\"state\":\"%s\",\"pending\":%s,\"max_bytes\":%u,\"can_update\":%s,\"signed\":true}",
+             "{\"ok\":true,\"version\":1,\"fw\":\"%s\",\"slot\":\"%s\",\"state\":\"%s\",\"pending\":%s,\"max_bytes\":%u,\"can_update\":%s,\"signed\":true,"
+             "\"last_trial\":\"%s\",\"last_failed_version\":\"%s\"}",
              tonerelay_ota_version(), run ? run->label : "", state, st == ESP_OTA_IMG_PENDING_VERIFY ? "true" : "false",
              next ? (unsigned)next->size : 0u,
-             (!s_restarting && !tonerelay_relay_client_active() && !tonerelay_audcap_busy() && next) ? "true" : "false");
+             (!s_restarting && !tonerelay_relay_client_active() && !tonerelay_audcap_busy() && next) ? "true" : "false", s_last_trial, failed);
     return reply(req, "200 OK", b);
 }
 
@@ -376,6 +419,7 @@ static void trial_task(void *arg)
     set_task_wdt(TRIAL_WDT_S, true);
     int64_t t0 = esp_timer_get_time();
     ota_trial_t trial = {0};
+    char why[72] = "";
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(TRIAL_POLL_MS));
         uint32_t secs = (uint32_t)((esp_timer_get_time() - t0) / 1000000);
@@ -383,6 +427,8 @@ static void trial_task(void *arg)
         bool sta_up = tonerelay_wifi_sta_up();
         bool healthy = ota_healthy(http_ok, sta_was_up, sta_up);
         if (!healthy) {
+            snprintf(why, sizeof(why), "%s: %s%s%s at %us", tonerelay_ota_version(), http_ok ? "" : "web server not answering",
+                     (!http_ok && sta_was_up && !sta_up) ? ", " : "", (sta_was_up && !sta_up) ? "router not joined" : "", (unsigned)secs);
             ESP_LOGW(TAG, "trial at %u s: not healthy (web server %s, router joined %s, was joined before the update: %s)", (unsigned)secs,
                      http_ok ? "ok" : "NOT answering", sta_up ? "yes" : "no", sta_was_up ? "yes" : "no");
         }
@@ -390,10 +436,16 @@ static void trial_task(void *arg)
         if (v == OTA_TRIAL_CONFIRM) {
             esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
             set_task_wdt(CONFIG_ESP_TASK_WDT_TIMEOUT_S, false);
+            char note[72];
+            snprintf(note, sizeof(note), "%s: confirmed after %us", tonerelay_ota_version(), (unsigned)secs);
+            save_trial_note(note);
             ESP_LOGI(TAG, "new version healthy for %u s: confirmed (%s)", (unsigned)secs, esp_err_to_name(e));
             vTaskDelete(NULL);
         }
         if (v == OTA_TRIAL_ROLLBACK) {
+            char note[72];
+            snprintf(note, sizeof(note), "went back, %s", why[0] ? why : "not healthy");
+            save_trial_note(note);
             ESP_LOGE(TAG, "new version not healthy after %u s: going back to the old one", (unsigned)secs);
 #if CONFIG_TONERELAY_AUDIO
             tonerelay_audcap_prepare_restart();
@@ -440,6 +492,7 @@ static void broken_task(void *arg)
 void tonerelay_ota_start(void)
 {
     bool sta_was_up = take_sta_state(); /* always erased, so an old note never judges a later version */
+    load_trial_note();
 #if CONFIG_TONERELAY_OTA_BROKEN_TEST
     ESP_LOGE(TAG, "THIS BUILD IS BROKEN ON PURPOSE (mode %d): it must not stay installed", CONFIG_TONERELAY_OTA_BROKEN_TEST);
     xTaskCreate(broken_task, "ota_broken", 3072, NULL, configMAX_PRIORITIES - 1, NULL);
