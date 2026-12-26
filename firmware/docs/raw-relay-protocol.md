@@ -206,7 +206,7 @@ the pedal's session close (it knows nothing of the pedal's protocol).
 `client` is true while a client holds the pedal. `profile` is the name of the firmware's profile (section 3b). `auth` says how the
 box is secured (`bearer`: it wants the token, section 3c). `id` is the same id the box puts in its mDNS record: a client that knows a
 box by its id can find it again when the box joins another network and gets another address. The reset reason and
-lifecycle breadcrumbs that survive a reset are in the boot log, not here.
+lifecycle breadcrumbs that survive a reset are in the boot log, not here. Firmware with audio recording (ToneStrand Box 1.4.0 and later) adds an `audio` object (capability, `version`, `revision`, `signals`, `live_fetch`); a missing `audio` means it cannot record. It is described in [audio-capture-protocol.md](audio-capture-protocol.md).
 
 `POST /api/relay` takes exactly `{"on":true}` or `{"on":false}` and returns the same JSON. Anything else gets
 `400 {"ok":false,"error":"bad_request"}`. Turning the mode on while the box's own session holds the pedal gets
@@ -222,7 +222,7 @@ lifecycle breadcrumbs that survive a reset are in the boot log, not here.
 
 With Wi-Fi power-save left at the ESP-IDF default (modem sleep), the WebSocket round trip to the box (text ping) was about 10 to 30 ms
 under back-to-back requests and 75 to 140 ms median when requests were spaced 50 ms to 1 s apart, with multi-second outliers [measured].
-The box now turns power-save off at boot (`esp_wifi_set_ps(WIFI_PS_NONE)`; it has mains power). With that, HTTP replies to `GET /api/relay`
+The box now turns power-save off at boot (`esp_wifi_set_ps(WIFI_PS_NONE)`; the numbers below were measured on mains power: on a battery the Box draws more with it off). With that, HTTP replies to `GET /api/relay`
 from a Mac after a 5 s idle gap had a median of about 38 ms and a worst of 69 ms over 12 samples, against about 103 ms and 362 ms before;
 back-to-back replies did not change (median about 25 ms) [measured, one box, one Mac]. A client that makes many small request/response
 exchanges will still feel the delay of a poor Wi-Fi link.

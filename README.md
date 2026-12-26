@@ -29,6 +29,7 @@ that does Wi-Fi and Bluetooth).
 | Rust toolchain | Floating `nightly` (breaks with time) | **Pinned stable release** (`1.100.0`) |
 | Build | macOS notes | macOS notes **plus Windows/WSL2**, one repository (no submodule) |
 | Releases | Built on a maintainer's machine | Built by GitHub Actions on a tag; development is built locally |
+| Audio | none | **Records the pedal's USB audio** (1.4.0) so ToneStrand's assistant can listen over Wi-Fi: [protocol](firmware/docs/audio-capture-protocol.md) |
 | Editing client | Helrig | ToneStrand |
 | Web flasher | box.helrig.com | [GitHub Pages](https://radioactivetoy.github.io/tonestrand-box/), no analytics |
 
@@ -39,6 +40,8 @@ Editing over Bluetooth is deferred: direct mode already covers "no router" at Wi
 Verified on one board with an HX Stomp and ToneStrand (18 Nov 2026): the firmware builds from a cold start and flashes (from the browser page and with `espflash`),
 the C6 reports firmware 2.12.13, the Wi-Fi scan lists networks, the box joins Wi-Fi, ToneStrand finds and pairs it, the test page passes and live editing works, over
 your Wi-Fi **and over the box's own network (direct mode, with a password)**, and ToneStrand follows the box between the two.
+
+**Known issue (1.4.0):** after a restart or update of the Box that leaves the pedal powered, the pedal's editing channel can stop answering until the Box's power is switched off and on (or the pedal's USB cable is replugged); see [status](docs/status.md).
 
 **Not tested:** Bluetooth MIDI from a phone, tablet or Mac (the box advertises; nothing has paired with it on this fork), other pedals than the HX Stomp, other boards.
 Guides inherited from the Helrig Box and not yet repeated on this fork say so. There are also known security limitations (the box's Wi-Fi setup commands are not
@@ -66,7 +69,7 @@ The box works on 2.4 GHz Wi-Fi only and remembers up to three networks. Pairing 
 - [CHANGELOG.md](CHANGELOG.md): changes since the fork
 - [docs/status.md](docs/status.md): what is tested, what is not, known limitations, what is planned
 - [docs/flashing.md](docs/flashing.md) · [docs/setup.md](docs/setup.md) · [docs/bluetooth-midi.md](docs/bluetooth-midi.md)
-- Developers: [architecture](docs/dev/architecture.md) · [build](docs/dev/build.md) · [the C6 co-processor](docs/dev/c6-coprocessor.md) · [releasing](docs/dev/releasing.md) · [measurements](docs/dev/measurements.md) · [setup page](docs/dev/setup-page.md)
+- Developers: [architecture](docs/dev/architecture.md) · [build](docs/dev/build.md) · [the C6 co-processor](docs/dev/c6-coprocessor.md) · [releasing](docs/dev/releasing.md) · [measurements](docs/dev/measurements.md) · [audio test build](docs/dev/audio-test.md) · [audio protocol](firmware/docs/audio-capture-protocol.md) · [setup page](docs/dev/setup-page.md)
 
 ## Licence
 
