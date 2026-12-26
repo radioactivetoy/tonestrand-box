@@ -70,6 +70,7 @@ void tonerelay_profile_instance(char *out, size_t cap);
 void tonerelay_wifi_start(void);
 void tonerelay_c6_sync(void);
 int tonerelay_wifi_scan_json(char *buf, size_t len);
+int tonerelay_wifi_scan_last_json(char *buf, size_t len); /* the reply of the last finished scan (seq 0: none yet) */
 int tonerelay_wifi_join(const char *ssid, const char *pass);
 int tonerelay_wifi_ap_password(const char *pass);
 int tonerelay_wifi_status_json(char *buf, size_t len);

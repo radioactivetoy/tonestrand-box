@@ -4,10 +4,15 @@ Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helr
 
 ## Unreleased
 
-- Security: `/api/cmd`, `/ws` and the catalog upload (`/api/catalog/*`) refuse a request that names a foreign `Origin` (a web page from elsewhere driving the Box through a visitor's browser). They still carry no token; the Wi-Fi setup page and the Box's own web pages are unaffected, native clients send no `Origin`. Needs a run on the Box with the setup page.
+- Security: `/api/cmd`, `/ws` and the catalog upload (`/api/catalog/*`) refuse a request that names a foreign `Origin` (a web page from elsewhere driving the Box through a visitor's browser). The Wi-Fi setup page and the Box's own web pages are unaffected, native clients send no `Origin`. (Together with the token rules below.)
 
 - The Box no longer checks the pedal's editing channel by itself after start-up (`CONFIG_TONERELAY_AUDIO_BOOT_PROBE`, off in releases, on in the audio test build). The check wrote a handshake and a close frame to the pedal at every start, in an order ToneStrand never sends. `POST /api/audio/probe` still does it on request.
 - The alignment pass over a recording runs only in the bench build; audio fetch copies bytes directly; a newer USB packet can no longer overtake parked ones.
+
+- Security: `POST /api/cmd`, `/ws` and the catalog upload no longer answer to anyone on the network. They need the pairing token (`Authorization: Bearer`), except that a device on the box's own Wi-Fi network may run `wifi_scan`, `wifi_join`, `wifi_forget` and `wifi_ap_password`, and anyone may run `ping` and `wifi_status`. `/api/cmd` also requires `Content-Type: application/json` (a web page on another site can no longer send it without asking first). ToneStrand does not use any of these, so released app versions are not affected. Details: `firmware/docs/raw-relay-protocol.md`, section 12.
+- First-time setup changes: the setup page asks for a password for the box's own network first, and the box refuses to scan, join or forget Wi-Fi networks on an open own network. Your home Wi-Fi name and password are then never sent over an open network. Join the box's network again with the new password, open the page again, then pick your Wi-Fi.
+- The setup page copes with a scan that drops your connection (a PC on the box's own network often loses it for a few seconds): the box keeps the result (`wifi_scan_last`) and the page fetches it when the connection is back. You can also type the network name instead of picking it.
+- Changing the Wi-Fi of a box that is already on your network: the setup page asks you to press BOOT once on the board (the same press as pairing), then does it.
 
 ## 1.4.0 (26 Dec 2026): the Box can record the pedal's audio
 

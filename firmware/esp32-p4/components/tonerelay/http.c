@@ -3,10 +3,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_netif.h"
+#include "lwip/sockets.h"
 #include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -24,10 +27,12 @@ extern const www_file_t www_files[];
 extern const size_t www_files_count;
 
 char *hxbridge_handle_json(const char *json, int json_len);
+char *hxbridge_handle_limited_json(const char *json, int json_len, bool on_setup_network);
 char *hxbridge_catalog_reload(void);
 void hxbridge_free(char *p);
 
 void tonerelay_relay_register(httpd_handle_t srv);
+bool tonerelay_relay_token_ok(httpd_req_t *req);
 void tonerelay_relay_on_close(httpd_handle_t hd, int fd);
 bool tonerelay_origin_allowed(httpd_req_t *req); /* relay.c: no Origin, or the page this box served */
 
@@ -183,11 +188,89 @@ static esp_err_t api_usb(httpd_req_t *req)
     return httpd_resp_send(req, buf, n);
 }
 
+static esp_err_t json_error(httpd_req_t *req, const char *status, const char *body)
+{
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, body);
+}
+
+static esp_err_t unauthorized(httpd_req_t *req)
+{
+    return json_error(req, "401 Unauthorized", "{\"ok\":false,\"error\":\"unauthorized\"}");
+}
+
+/* The IPv4 address of a socket address, in network byte order like lwIP keeps it; false for anything else (an IPv4 client of a
+ * dual-stack socket shows up as an IPv4-mapped IPv6 address). */
+static bool sockaddr_v4(const struct sockaddr_storage *sa, uint32_t *out)
+{
+    if (sa->ss_family == AF_INET) {
+        *out = ((const struct sockaddr_in *)sa)->sin_addr.s_addr;
+        return true;
+    }
+#if LWIP_IPV6
+    if (sa->ss_family == AF_INET6) {
+        static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+        const uint8_t *a = (const uint8_t *)&((const struct sockaddr_in6 *)sa)->sin6_addr;
+        if (memcmp(a, mapped, sizeof(mapped)) == 0) {
+            memcpy(out, a + 12, 4);
+            return true;
+        }
+    }
+#endif
+    return false;
+}
+
+/* Did this request come in on the box's own Wi-Fi network (the setup network)? The client is then within radio range and, once the
+ * network has a password, knows it. Both ends of the connection are checked: the box's address on that network, and a client address
+ * inside its subnet (a client on the home network cannot complete a connection from an address that is routed to the other side). */
+static bool request_on_setup_network(httpd_req_t *req)
+{
+    esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    esp_netif_ip_info_t ip;
+    if (!ap || esp_netif_get_ip_info(ap, &ip) != ESP_OK || ip.ip.addr == 0) {
+        return false;
+    }
+    int fd = httpd_req_to_sockfd(req);
+    struct sockaddr_storage peer;
+    struct sockaddr_storage local;
+    socklen_t peer_len = sizeof(peer);
+    socklen_t local_len = sizeof(local);
+    uint32_t peer_ip = 0;
+    uint32_t local_ip = 0;
+    if (getpeername(fd, (struct sockaddr *)&peer, &peer_len) != 0 ||
+        getsockname(fd, (struct sockaddr *)&local, &local_len) != 0 ||
+        !sockaddr_v4(&peer, &peer_ip) || !sockaddr_v4(&local, &local_ip)) {
+        return false;
+    }
+    return local_ip == ip.ip.addr && peer_ip != ip.ip.addr &&
+           (peer_ip & ip.netmask.addr) == (ip.ip.addr & ip.netmask.addr);
+}
+
+/* A browser page from another site can send a "simple" POST to this box without asking first; JSON in the Content-Type forces the
+ * browser to ask (a preflight), which the box never answers. The setup page and native clients send it. */
+static bool content_type_json(httpd_req_t *req)
+{
+    char v[64];
+    size_t n = httpd_req_get_hdr_value_len(req, "Content-Type");
+    if (n == 0 || n >= sizeof(v) || httpd_req_get_hdr_value_str(req, "Content-Type", v, sizeof(v)) != ESP_OK) {
+        return false;
+    }
+    return strncasecmp(v, "application/json", 16) == 0;
+}
+
 static esp_err_t api_cmd(httpd_req_t *req)
 {
     if (foreign_page(req)) {
         return ESP_OK;
     }
+    /* Who may send what (firmware/docs/raw-relay-protocol.md, section 12): the token, everything; no token, only what hxbridge_handle_limited_json allows. */
+    if (!content_type_json(req)) {
+        return json_error(req, "415 Unsupported Media Type", "{\"ok\":false,\"error\":\"content type must be application/json\"}");
+    }
+    bool full = tonerelay_relay_token_ok(req);
+    bool on_setup = !full && request_on_setup_network(req);
     int len = req->content_len;
     if (len <= 0 || len > CMD_MAX) {
         httpd_resp_set_status(req, "400 Bad Request");
@@ -210,7 +293,7 @@ static esp_err_t api_cmd(httpd_req_t *req)
         got += n;
     }
     body[len] = 0;
-    char *out = hxbridge_handle_json(body, len);
+    char *out = full ? hxbridge_handle_json(body, len) : hxbridge_handle_limited_json(body, len, on_setup);
     free(body);
     if (!out) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no reply");
@@ -250,6 +333,9 @@ static esp_err_t api_catalog_put(httpd_req_t *req)
 {
     if (foreign_page(req)) {
         return ESP_OK;
+    }
+    if (!tonerelay_relay_token_ok(req)) {
+        return unauthorized(req);
     }
     const char *name = catalog_filename(req->uri);
     if (!name) {
@@ -296,7 +382,9 @@ static esp_err_t api_catalog_commit(httpd_req_t *req)
     if (foreign_page(req)) {
         return ESP_OK;
     }
-    (void)req;
+    if (!tonerelay_relay_token_ok(req)) {
+        return unauthorized(req);
+    }
     char *out = hxbridge_catalog_reload();
     if (!out) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no reply");
@@ -419,13 +507,19 @@ static esp_err_t ws_send_text(httpd_req_t *req, const char *text)
 static esp_err_t ws_handler(httpd_req_t *req)
 {
     if (req->method == HTTP_GET) {
-        if (tonerelay_origin_allowed(req)) {
-            return ESP_OK;
+        if (!tonerelay_origin_allowed(req)) {
+            httpd_resp_set_status(req, "403 Forbidden");
+            httpd_resp_set_type(req, "application/json");
+            httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"origin_not_allowed\"}");
+            return ESP_FAIL;
         }
-        httpd_resp_set_status(req, "403 Forbidden");
-        httpd_resp_set_type(req, "application/json");
-        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"origin_not_allowed\"}");
-        return ESP_FAIL;
+        /* The upgrade: the token is needed (a browser cannot send it on a WebSocket, so only native tools can use /ws). The
+         * handshake has been answered by now, so a refusal is a closed socket. */
+        if (!tonerelay_relay_token_ok(req)) {
+            ESP_LOGW(TAG, "/ws refused: no token");
+            return ESP_FAIL;
+        }
+        return ESP_OK;
     }
     httpd_ws_frame_t frame = {0};
     esp_err_t err = httpd_ws_recv_frame(req, &frame, 0);
