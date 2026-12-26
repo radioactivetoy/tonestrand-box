@@ -1484,6 +1484,15 @@ static int run_probe(bool boot, bool recover)
                 snprintf(nm, sizeof(nm), "config%d%d", s0 == 0, s1 == 0);
                 probe_stage(nm, ok);
             }
+            if (!ok) { /* a frame cut in half by the restart would swallow the next bytes as its rest: 9 KB of zeros (padding, never a frame) flush it */
+                static const uint8_t zeros[512];
+                for (int z = 0; z < 18; z++) {
+                    ftx(zeros, sizeof(zeros), 200);
+                }
+                fdrain('R', 300, 100);
+                ok = probe_hello(1200, &ms, &bytes, head);
+                probe_stage("flush", ok);
+            }
             if (!ok) {
                 static const uint16_t dev[3] = {0x1001, 0x1002, 0x1080};
                 static const uint16_t host[3] = {0x03ef, 0x03f0, 0x03ed};
