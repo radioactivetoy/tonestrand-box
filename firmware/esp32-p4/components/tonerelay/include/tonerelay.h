@@ -100,6 +100,7 @@ void tonerelay_http_start(void);
 
 /* USB audio capture test (audcap.c; only when CONFIG_TONERELAY_AUDIO_TEST is on, otherwise this does nothing). Adds /api/audiotest/*. */
 void tonerelay_audcap_register(void *httpd_handle); /* an httpd_handle_t */
+void tonerelay_audcap_session_ended(void); /* relay.c: a client has gone and the pedal is released (bench builds only: audcap.c defines it) */
 
 /* Raw relay (docs/raw-relay-protocol.md). While relay-only is on, the box opens no session of its own. */
 void tonerelay_relay_start(void);

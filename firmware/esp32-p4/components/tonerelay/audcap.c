@@ -1403,9 +1403,50 @@ static void probe_boot_task(void *arg)
  * line or an install. Refused while a recording runs. */
 static void restart_task(void *arg)
 {
+    bool orderly = arg != NULL;
+    vTaskDelay(pdMS_TO_TICKS(500));
+    if (orderly) {
+        /* The USB host's port is switched off (the pedal sees the host go away, as in usb_reset) before the chip restarts. */
+        esp_err_t e = usb_host_lib_set_root_port_power(false);
+        ESP_LOGW(TAG, "orderly restart: port power off %s, waiting 1.5 s", esp_err_to_name(e));
+        vTaskDelay(pdMS_TO_TICKS(1500));
+    }
+    esp_restart();
+}
+
+/* Bench experiment (off until switched on with POST /api/audio/tidy?on=1): about half a second after a client has gone, runs the same
+ * check as POST /api/audio/probe, which sends the handshake and, when it is answered, the closing message. ToneStrand ends a session
+ * with neither, and a restart after one such session left the pedal not answering, while a restart after a probe was not tried yet. */
+static volatile bool s_tidy;
+
+static void tidy_task(void *arg)
+{
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(500));
-    esp_restart();
+    int rc = run_probe(false, false);
+    ESP_LOGI(TAG, "tidy after the session: check returned %d", rc);
+    vTaskDelete(NULL);
+}
+
+void tonerelay_audcap_session_ended(void)
+{
+    if (s_tidy) {
+        xTaskCreate(tidy_task, "audtidy", 6144, NULL, 4, NULL);
+    }
+}
+
+static esp_err_t api_tidy(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return err_reply(req, "401 Unauthorized", "unauthorized", "missing or wrong token");
+    }
+    char q[24], on[4] = "";
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "on", on, sizeof(on)) == ESP_OK) {
+        s_tidy = on[0] == '1';
+    }
+    char out[48];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"tidy\":%s}", s_tidy ? "true" : "false");
+    return reply(req, "200 OK", out);
 }
 
 static esp_err_t api_restart(httpd_req_t *req)
@@ -1416,8 +1457,12 @@ static esp_err_t api_restart(httpd_req_t *req)
     if (s_state == ST_RUNNING || s_probe_busy) {
         return err_reply(req, "409 Conflict", "busy", "a recording or a check is running");
     }
+    char q[24], orderly[4] = "";
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        httpd_query_key_value(q, "orderly", orderly, sizeof(orderly));
+    }
     esp_err_t e = reply(req, "200 OK", "{\"ok\":true,\"restarting\":true}");
-    xTaskCreate(restart_task, "audrestart", 2048, NULL, 5, NULL);
+    xTaskCreate(restart_task, "audrestart", 3072, orderly[0] == '1' ? (void *)1 : NULL, 5, NULL);
     return e;
 }
 
@@ -1696,6 +1741,8 @@ void tonerelay_audcap_register(void *handle)
     httpd_register_uri_handler(srv, &ureset);
     const httpd_uri_t rst = {.uri = "/api/audio/restart", .method = HTTP_POST, .handler = api_restart};
     httpd_register_uri_handler(srv, &rst);
+    const httpd_uri_t tidy = {.uri = "/api/audio/tidy", .method = HTTP_POST, .handler = api_tidy};
+    httpd_register_uri_handler(srv, &tidy);
 #endif
     const httpd_uri_t probe = {.uri = "/api/audio/probe", .method = HTTP_POST, .handler = api_probe};
     httpd_register_uri_handler(srv, &probe);

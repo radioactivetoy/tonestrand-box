@@ -249,6 +249,9 @@ static void detach(void)
     crumb(23);
     s_fd = -1;
     ESP_LOGI(TAG, "client gone; pedal released (no session close sent)");
+#if CONFIG_TONERELAY_AUDIO_TEST
+    tonerelay_audcap_session_ended();
+#endif
 }
 
 void tonerelay_relay_on_close(httpd_handle_t hd, int fd)
