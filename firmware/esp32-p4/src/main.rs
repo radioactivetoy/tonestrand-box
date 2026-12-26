@@ -40,6 +40,7 @@ mod ffi {
         );
         pub fn helix_usb_last_error() -> *const c_char;
         pub fn tonerelay_wifi_scan_json(buf: *mut c_char, len: usize) -> i32;
+        pub fn tonerelay_wifi_scan_last_json(buf: *mut c_char, len: usize) -> i32;
         pub fn tonerelay_wifi_join(ssid: *const c_char, pass: *const c_char) -> i32;
         pub fn tonerelay_wifi_ap_password(pass: *const c_char) -> i32;
         pub fn tonerelay_wifi_status_json(buf: *mut c_char, len: usize) -> i32;
@@ -182,6 +183,7 @@ impl Bridge {
         let op = cmd.get("op").and_then(Value::as_str).unwrap_or("");
         let mut reply = match op {
             "wifi_scan" => wifi_scan(),
+            "wifi_scan_last" => wifi_scan_last(),
             "wifi_join" => wifi_join(&cmd),
             "wifi_ap_password" => wifi_ap_password(&cmd),
             "wifi_status" => wifi_status(),
@@ -259,7 +261,7 @@ impl Bridge {
             "pid": format!("{:04x}", unsafe { ffi::helix_usb_pid() }),
             "product": "HELIX",
             "ops": [
-                "ping", "info", "wifi_scan", "wifi_join", "wifi_ap_password",
+                "ping", "info", "wifi_scan", "wifi_scan_last", "wifi_join", "wifi_ap_password",
                 "wifi_status", "wifi_forget"
             ],
             "note": if usb {
@@ -366,6 +368,10 @@ fn cstr_json(fill: impl Fn(*mut c_char, usize) -> i32, cap: usize) -> Value {
     let n = (n as usize).min(buf.len().saturating_sub(1));
     serde_json::from_slice(&buf[..n])
         .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}))
+}
+
+fn wifi_scan_last() -> Value {
+    cstr_json(|p, n| unsafe { ffi::tonerelay_wifi_scan_last_json(p, n) }, 4096)
 }
 
 fn wifi_scan() -> Value {
@@ -663,7 +669,7 @@ fn limited_op(op: &str, on_setup_network: bool, ap_secured: bool) -> Limited {
     match op {
         "ping" | "wifi_status" => Limited::Allow,
         "wifi_ap_password" if on_setup_network => Limited::Allow,
-        "wifi_scan" | "wifi_join" | "wifi_forget" if on_setup_network => {
+        "wifi_scan" | "wifi_scan_last" | "wifi_join" | "wifi_forget" if on_setup_network => {
             if ap_secured {
                 Limited::Allow
             } else {
@@ -695,6 +701,7 @@ pub extern "C" fn hxbridge_handle_limited_json(
                     "ping" => json!({"ok": true, "op": "ping", "pong": true}),
                     "wifi_status" => wifi_status(),
                     "wifi_scan" => wifi_scan(),
+                    "wifi_scan_last" => wifi_scan_last(),
                     "wifi_join" => wifi_join(&cmd),
                     "wifi_forget" => wifi_forget(&cmd),
                     _ => wifi_ap_password(&cmd),
@@ -720,7 +727,7 @@ mod limited_tests {
 
     #[test]
     fn nothing_but_status_for_a_stranger() {
-        for op in ["wifi_scan", "wifi_join", "wifi_forget", "wifi_ap_password", "set_param", "get_state", "", "info"] {
+        for op in ["wifi_scan", "wifi_scan_last", "wifi_join", "wifi_forget", "wifi_ap_password", "set_param", "get_state", "", "info"] {
             assert_eq!(limited_op(op, false, true), Limited::Deny, "{op}");
         }
         assert_eq!(limited_op("wifi_status", false, false), Limited::Allow);
@@ -730,7 +737,7 @@ mod limited_tests {
     #[test]
     fn open_setup_network_may_only_set_its_password() {
         assert_eq!(limited_op("wifi_ap_password", true, false), Limited::Allow);
-        for op in ["wifi_scan", "wifi_join", "wifi_forget"] {
+        for op in ["wifi_scan", "wifi_scan_last", "wifi_join", "wifi_forget"] {
             assert_eq!(limited_op(op, true, false), Limited::NeedApPassword, "{op}");
         }
     }

@@ -253,10 +253,11 @@ With the token, `/api/cmd` and `/ws` run every operation as before.
 Without the token, `/api/cmd` answers (always HTTP 200, with `"ok":false` and an `error` when it refuses):
 
 - `ping` and `wifi_status`: to anyone who can reach the box.
-- `wifi_scan`, `wifi_join`, `wifi_forget`, `wifi_ap_password`: only to a device **on the box's own Wi-Fi network** (the request arrived on the
+- `wifi_scan`, `wifi_scan_last`, `wifi_join`, `wifi_forget`, `wifi_ap_password`: only to a device **on the box's own Wi-Fi network** (the request arrived on the
   box's setup-network address, from an address inside that network's subnet). From any other device the answer is
   `{"ok":false,"error":"unauthorized"}`. Once the box is on a home network, its own network is off (with a profile that sets
   `setup_ap_only`), so a page on the home network gets the token first (`POST /api/pair`, a press of BOOT, `GET /api/pair`) and sends it; the ToneStrand Box setup page does this.
+- `wifi_scan_last` returns the reply of the last finished `wifi_scan` (`seq` counts the scans, 0 for none yet). A scan takes the radio off the box's own network for a few seconds and the asking device often loses its connection before the reply gets out; the scan still finishes, and the client asks for it again once it is back.
 - While the box's own network has no password (`ap_secured` is false), only `wifi_ap_password` works there; `wifi_scan`, `wifi_join` and
   `wifi_forget` answer `{"ok":false,"error":"set_ap_password_first"}`. The first thing a new box asks for is a password for its own
   network, so the home Wi-Fi name and password never travel over an open network.
