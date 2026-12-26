@@ -27,6 +27,7 @@ Last updated 26 Dec 2026 (release 1.4.2). "Verified" means we did it on our boar
 
 ## Not tested yet
 
+- **Updates over Wi-Fi** (the two-slot layout, the signed image, the rollback to the old version): built and checked on a PC (tests for the image checks and the signature, CI build), not yet run on a Box.
 - Long editing sessions, and other pedals than the HX Stomp.
 - Pairing a phone, iPad or Mac for Bluetooth MIDI, and sending MIDI to the pedal.
 - An `httpd_uri handler execution failed` warning in the log: seen once, cause unknown.
@@ -53,4 +54,4 @@ Found in a code review of the changes and of the inherited firmware, 18 Nov 2026
 
 1. Test Bluetooth MIDI from a phone, iPad or Mac, and give it a pairing window (upstream has none).
 2. Bluetooth editing is deferred: direct mode already covers "no router" at Wi-Fi speed. Wi-Fi Direct is not possible on ESP-IDF. If it is ever built: a BLE GATT service carrying the same raw relay, bonding and a BOOT pairing window, with Bluetooth MIDI kept through separate switches.
-3. A ToneStrand Box case with our own mark; a status page and over-the-air updates; other pedals and boards.
+3. A ToneStrand Box case with our own mark; a status page; other pedals and boards. (Over-the-air updates are built and waiting for a test on a Box: see [updates over Wi-Fi](dev/ota.md).)
