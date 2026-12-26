@@ -177,9 +177,8 @@ static void park_xfer(usb_transfer_t *xfer)
         if ((unsigned)s_nparked > s_parked_peak) {
             s_parked_peak = (unsigned)s_nparked;
         }
-        if (s_nparked == 1 || (s_nparked % 4) == 0) {
-            ESP_LOGW(TAG, "IN parked n=%d depth=%d", xfer->actual_num_bytes, s_nparked);
-        }
+        /* No log line here: this runs in the USB client task, and a console line at 115200 baud blocks it for several ms exactly while a
+         * burst has backed up. The peak depth is in s_parked_peak and in the line helix_usb_close prints. */
         return;
     }
     /* Every URB is already holding unread data. Dropping here loses stream
@@ -245,7 +244,9 @@ static void in_cb(usb_transfer_t *xfer)
     bool hold = false;
     if (xfer->status == USB_TRANSFER_STATUS_COMPLETED && s_rx && n > 0) {
         xSemaphoreTake(s_rx_mu, portMAX_DELAY);
-        if (!enqueue_in(xfer->data_buffer, n)) {
+        /* Older data waits in s_parked while the queue is full. When the reader frees a slot it can be a moment before it moves the parked
+         * packets in (helix_usb_recv), and a newer packet must not take that slot first: the pedal's stream would arrive out of order. */
+        if (s_nparked > 0 || !enqueue_in(xfer->data_buffer, n)) {
             park_xfer(xfer);
             hold = true;
         }

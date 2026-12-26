@@ -87,11 +87,15 @@ static int s_si_n;
 
 static audcap_store_t s_store;
 static audcap_stats_t s_stats;
+#if CONFIG_TONERELAY_AUDIO_TEST
 static audcap_align_t s_align; /* what the end-of-clip check saw: reported by the test status only, nothing is decoded with it */
+#endif
 /* The HX Stomp's 24 bits are always the top three bytes of a slot (checked sample by sample on real takes). The end-of-clip check cannot tell
  * that from "right-justified" when the music is quiet, so decoding by its answer made a quiet clip differ from the same clip fetched live. */
 #define DECODE_ALIGN AUDCAP_ALIGN_LEFT
+#if CONFIG_TONERELAY_AUDIO_TEST
 static uint32_t s_align_low, s_align_top;
+#endif
 static audcap_level_t s_lv[NCH_MAX];
 static uint32_t s_nch;
 static volatile bool s_probe_busy; /* the editing-channel probe has the pedal (see run_probe) */
@@ -788,7 +792,10 @@ static void run_task(void *arg)
     int64_t t_lv = esp_timer_get_time();
     s_stop_ms = (uint32_t)((t_lv - s_loop_end_us) / 1000);
     if (s_store.frames > 0) {
+#if CONFIG_TONERELAY_AUDIO_TEST
+        /* A whole extra pass over the clip in PSRAM, for the bench status only: the recording is always decoded as DECODE_ALIGN */
         s_align = audcap_detect_align(s_store.data, s_store.frames, s_rec.nch, &s_align_low, &s_align_top);
+#endif
         audcap_levels(s_store.data, s_store.frames, s_nch, DECODE_ALIGN, s_lv);
     }
     s_levels_ms = (uint32_t)((esp_timer_get_time() - t_lv) / 1000);
@@ -1372,6 +1379,7 @@ static int run_probe(bool boot, bool recover)
     return 0;
 }
 
+#if CONFIG_TONERELAY_AUDIO_BOOT_PROBE
 static void probe_boot_task(void *arg)
 {
     (void)arg;
@@ -1387,6 +1395,8 @@ static void probe_boot_task(void *arg)
     }
     vTaskDelete(NULL);
 }
+
+#endif /* CONFIG_TONERELAY_AUDIO_BOOT_PROBE */
 
 #if CONFIG_TONERELAY_AUDIO_TEST
 /* Diagnostic: restarts the Box (esp_restart, like a power-on reset of the chip but not of the pedal's 5 V), so a test can restart it without a serial
@@ -1689,7 +1699,9 @@ void tonerelay_audcap_register(void *handle)
 #endif
     const httpd_uri_t probe = {.uri = "/api/audio/probe", .method = HTTP_POST, .handler = api_probe};
     httpd_register_uri_handler(srv, &probe);
+#if CONFIG_TONERELAY_AUDIO_BOOT_PROBE
     xTaskCreate(probe_boot_task, "audprobe", 4096, NULL, 3, NULL); /* one check of the editing channel a few seconds after start-up */
+#endif
     ESP_LOGW(TAG, "audio capture: /api/audio/* is available (nothing runs until a record request)");
 #if CONFIG_TONERELAY_AUDIO_TEST
     const httpd_uri_t start = {.uri = "/api/audiotest/start", .method = HTTP_POST, .handler = start_api};

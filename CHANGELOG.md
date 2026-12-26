@@ -2,6 +2,13 @@
 
 Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helrig-box) (see [PROVENANCE.md](PROVENANCE.md)). Dates are 2026.
 
+## Unreleased
+
+- Security: `/api/cmd`, `/ws` and the catalog upload (`/api/catalog/*`) refuse a request that names a foreign `Origin` (a web page from elsewhere driving the Box through a visitor's browser). They still carry no token; the Wi-Fi setup page and the Box's own web pages are unaffected, native clients send no `Origin`. Needs a run on the Box with the setup page.
+
+- The Box no longer checks the pedal's editing channel by itself after start-up (`CONFIG_TONERELAY_AUDIO_BOOT_PROBE`, off in releases, on in the audio test build). The check wrote a handshake and a close frame to the pedal at every start, in an order ToneStrand never sends. `POST /api/audio/probe` still does it on request.
+- The alignment pass over a recording runs only in the bench build; audio fetch copies bytes directly; a newer USB packet can no longer overtake parked ones.
+
 ## Unreleased: the Wi-Fi settings need the token
 
 - Security: `POST /api/cmd`, `/ws` and the catalog upload no longer answer to anyone on the network. They need the pairing token (`Authorization: Bearer`), except that a device on the box's own Wi-Fi network may run `wifi_scan`, `wifi_join`, `wifi_forget` and `wifi_ap_password`, and anyone may run `ping` and `wifi_status`. `/api/cmd` also requires `Content-Type: application/json` (a web page on another site can no longer send it without asking first). ToneStrand does not use any of these, so released app versions are not affected. Details: `firmware/docs/raw-relay-protocol.md`, section 12.

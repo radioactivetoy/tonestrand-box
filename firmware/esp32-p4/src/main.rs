@@ -639,6 +639,20 @@ fn run_on_usb_op(cmd: Value) -> String {
         .unwrap_or_else(|_| json!({"ok": false, "error": "usb-op worker dropped"}).to_string())
 }
 
+/// A reply as a C string for the C side to send and free with `hxbridge_free`. `serde_json` writes a NUL inside a string as `\u0000`, so a
+/// reply has no NUL byte of its own and the text moves into the `CString` as it is: no second copy of a reply that can be hundreds of KB.
+/// The NUL filter only runs when one is there.
+fn into_c_string(text: String) -> *mut c_char {
+    match CString::new(text) {
+        Ok(c) => c.into_raw(),
+        Err(e) => {
+            let mut bytes = e.into_vec();
+            bytes.retain(|b| *b != 0);
+            CString::new(bytes).unwrap_or_default().into_raw()
+        }
+    }
+}
+
 /// What a request with no token may do (http.c decides who is who and calls `hxbridge_handle_limited_json`).
 #[derive(Debug, PartialEq, Eq)]
 enum Limited {
@@ -704,7 +718,7 @@ pub extern "C" fn hxbridge_handle_limited_json(
         }
         Err(e) => json!({"ok": false, "error": format!("invalid json: {e}")}),
     };
-    CString::new(reply.to_string().replace('\0', "")).unwrap().into_raw()
+    into_c_string(reply.to_string())
 }
 
 #[cfg(test)]
@@ -759,7 +773,7 @@ pub extern "C" fn hxbridge_handle_json(json: *const c_char, json_len: c_int) -> 
                         body["id"] = id;
                     }
                     let text = body.to_string();
-                    return CString::new(text.replace('\0', "")).unwrap().into_raw();
+                    return into_c_string(text);
                 }
             }
             let heavy = matches!(
@@ -783,7 +797,7 @@ pub extern "C" fn hxbridge_handle_json(json: *const c_char, json_len: c_int) -> 
         }
         Err(e) => json!({"ok": false, "error": format!("invalid json: {e}")}).to_string(),
     };
-    CString::new(text.replace('\0', "")).unwrap().into_raw()
+    into_c_string(text)
 }
 
 fn reload_catalog_on_thread() -> Value {
@@ -808,7 +822,7 @@ fn reload_catalog_on_thread() -> Value {
 #[no_mangle]
 pub extern "C" fn hxbridge_catalog_reload() -> *mut c_char {
     let text = reload_catalog_on_thread().to_string();
-    CString::new(text.replace('\0', "")).unwrap().into_raw()
+    into_c_string(text)
 }
 
 #[no_mangle]
