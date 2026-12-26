@@ -41,17 +41,21 @@ Downgrades over Wi-Fi are refused (`older_version`). Going back to an older rele
 
 ## The signing key: steps for the maintainer
 
-The release key is made on your own PC, so the private half is never anywhere else. In Git Bash (it has `openssl`), in a folder outside any repository:
+The release key is made on your own PC. Where the private half lives: **in two places**, the file on your PC (with a backup) and the GitHub secret `OTA_SIGNING_KEY`, which is a second copy that the release workflow uses to sign. Nobody can read a secret back from GitHub, but the workflow can use it, so anyone who can change the workflows of this repository can sign with it. Keep the repository's write access small.
+
+In PowerShell (Windows 10 and later have `openssl` via Git for Windows; any `openssl` works), in a folder outside any repository:
 
 ```
 openssl ecparam -name prime256v1 -genkey -noout -out ota-signing-key.pem
 openssl pkey -in ota-signing-key.pem -pubout -out ota_pubkey.pem
-gh secret set OTA_SIGNING_KEY --repo radioactivetoy/tonestrand-box < ota-signing-key.pem
+Get-Content -Raw ota-signing-key.pem | gh secret set OTA_SIGNING_KEY --repo radioactivetoy/tonestrand-box
 ```
+
+(In Git Bash or Linux the last line is `gh secret set OTA_SIGNING_KEY --repo radioactivetoy/tonestrand-box < ota-signing-key.pem`. PowerShell has no `<` redirect, which is why it needs `Get-Content`. The secret may end up with Windows line endings; the workflow removes them.)
 
 1. Copy `ota-signing-key.pem` to a backup that is not the PC (a password manager's secure note, or a USB stick kept elsewhere). Do not commit it, mail it or paste it in a chat.
 2. Commit `ota_pubkey.pem` (public) as `firmware/esp32-p4/components/tonerelay/ota_pubkey.pem`.
-3. The release workflow refuses to publish while that file is the public test key, and `scripts/sign-update.sh` refuses to sign with a key that does not match it.
+3. Before the long build, the release workflow checks that the secret is the private half of that file and stops if it is not, or if the file is the public test key. It never prints the secret. `scripts/sign-update.sh` checks the finished signature against the same file.
 
 **If the key is lost:** nothing breaks on the Boxes, but no new update can be signed for the Boxes that exist. Make a new key, put its public half in the firmware, and release; every Box needs that one release by cable, after which updates over Wi-Fi work again with the new key.
 
@@ -59,7 +63,7 @@ gh secret set OTA_SIGNING_KEY --repo radioactivetoy/tonestrand-box < ota-signing
 
 ## Try-out builds
 
-`firmware/esp32-p4/ota/test-signing-key.pem` is a public throwaway key. Builds from the Release workflow's manual run embed its public half while `ota_pubkey.pem` is the test one, and are signed with it, so the whole path can be tried before the real key exists. Never put such a build on a Box that is not on the bench: it trusts a key everyone can read. The next release by cable replaces it.
+`firmware/esp32-p4/ota/test-signing-key.pem` is a public throwaway key and `ota/test-pubkey.pem` is its public half. For the bench, run the Release workflow by hand ("Run workflow") with `testkey` set to `true`: it then builds with the test public key instead of the release one and signs with the test private key (optionally also `version`, and `broken` = `1` or `2` for a build that fails on purpose, to try the way back). Such a build trusts a key everyone can read: never put it on a Box that is not on the bench. A tag can never use the test key, and the workflow refuses a tag build whose `ota_pubkey.pem` is the test key. A run without `testkey` uses the release key and needs the secret.
 
 ## Open points
 

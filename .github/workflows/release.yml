@@ -14,6 +14,9 @@ on:
       version:
         description: "Version to build (a try-out run only; a tag decides the version of a release)"
         required: false
+      testkey:
+        description: "Bench only: build with the public TEST update key instead of the release key (true; leave empty). Never for a tag."
+        required: false
       broken:
         description: "Bench only: build a version that fails 8 s after it starts, to prove the way back (1 = crash, 2 = hang; leave empty)"
         required: false
@@ -50,6 +53,30 @@ jobs:
             echo "BOX_OTA_BROKEN=${{ github.event.inputs.broken }}" >> "$GITHUB_ENV"
           fi
           echo "Version: $V"
+
+      - name: Update signing key (checked before the long build)
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+          TESTKEY: ${{ github.event.inputs.testkey }}
+        run: |
+          PUB=firmware/esp32-p4/components/tonerelay/ota_pubkey.pem
+          if [[ "$TESTKEY" == "true" ]]; then
+            [[ "$GITHUB_REF" != refs/tags/v* ]] || { echo "A release cannot be built with the test key." >&2; exit 1; }
+            cp firmware/esp32-p4/ota/test-pubkey.pem "$PUB"
+            echo "OTA_KEY_MODE=test" >> "$GITHUB_ENV"
+            echo "::warning::Built with the public TEST update key: for the bench only."
+          else
+            if cmp -s "$PUB" firmware/esp32-p4/ota/test-pubkey.pem; then echo "ota_pubkey.pem is the public test key: not a release key." >&2; exit 1; fi
+            [[ -n "$OTA_SIGNING_KEY" ]] || { echo "The release key (secret OTA_SIGNING_KEY) is not set." >&2; exit 1; }
+            # The secret may have Windows line endings (set from PowerShell); the key itself is never printed.
+            umask 077; printf '%s\n' "$OTA_SIGNING_KEY" | tr -d '\r' > "$RUNNER_TEMP/ota-key.pem"
+            if ! diff -q <(openssl pkey -in "$RUNNER_TEMP/ota-key.pem" -pubout 2>/dev/null) "$PUB" >/dev/null; then
+              rm -f "$RUNNER_TEMP/ota-key.pem"
+              echo "The secret OTA_SIGNING_KEY is not the private half of ota_pubkey.pem (or is not a key): stopping before the build." >&2; exit 1
+            fi
+            rm -f "$RUNNER_TEMP/ota-key.pem"
+            echo "OTA_KEY_MODE=release" >> "$GITHUB_ENV"
+          fi
 
       - name: Packages
         run: |
@@ -111,16 +138,10 @@ jobs:
         env:
           OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
         run: |
-          PUB=firmware/esp32-p4/components/tonerelay/ota_pubkey.pem
-          TESTPUB=$(openssl pkey -in firmware/esp32-p4/ota/test-signing-key.pem -pubout)
-          if [[ "$(cat $PUB)" == "$TESTPUB" ]]; then
-            # The firmware carries the public test key: only a try-out build may be signed with it.
-            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "This tag would publish a firmware that trusts the public test key. Put the release key's public half in ota_pubkey.pem first (docs/dev/ota.md)." >&2; exit 1; fi
+          if [[ "$OTA_KEY_MODE" == "test" ]]; then
             KEY=firmware/esp32-p4/ota/test-signing-key.pem
-            echo "::warning::Signed with the public TEST key: for the bench only."
           else
-            [[ -n "$OTA_SIGNING_KEY" ]] || { echo "The release key (secret OTA_SIGNING_KEY) is not set." >&2; exit 1; }
-            KEY="$RUNNER_TEMP/ota-key.pem"; umask 077; printf '%s\n' "$OTA_SIGNING_KEY" > "$KEY"
+            KEY="$RUNNER_TEMP/ota-key.pem"; umask 077; printf '%s\n' "$OTA_SIGNING_KEY" | tr -d '\r' > "$KEY"
           fi
           scripts/sign-update.sh web/firmware/app.bin "$KEY" "$BOX_VERSION" out
           rm -f "$RUNNER_TEMP/ota-key.pem"
