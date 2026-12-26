@@ -4,6 +4,10 @@ Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helr
 
 ## Unreleased
 
+- Audio revision 3 (`/api/relay` says `"revision":3`; revision 2 clients keep working unchanged):
+  - **Faster listening.** `POST /api/audio/record` takes `channels=1256` (keep only those channels: half the memory and a shorter ready time) and `levels=0` (skip the Box's own level measurement over the whole clip, which ToneStrand never uses). Without them a recording behaves exactly as before. `/api/audio/status` lists the kept `channels` and the `pairs` that can be fetched; a channel that was not kept answers `bad_request` on fetch. `pair=8` (channel 8 alone) is allowed now.
+  - **Live level meter.** `POST /api/audio/meter` starts a measurement with no clip: peak and level per 100 ms for the chosen channels; `GET /api/audio/meter?id=N&since=S` reads the finished blocks. It ends with `POST /api/audio/stop`, after 6 s with no request, or after 30 minutes. Not tested on a pedal yet.
+  - Host tests for the channel choice and the meter blocks (same numbers as the whole-clip levels).
 - New: `GET /api/diag`, a health report for ToneStrand's Gig check: why the Box last started (crash, watchdog, power dip, power on), a boot id, Wi-Fi signal and drops, lowest free memory, how often the pedal appeared on the USB port, and the last check of the pedal's editing channel. It never opens the pedal. `/api/relay` reports `"diag":1`. Docs: `firmware/docs/diag-protocol.md`.
 - CI: the firmware's plain-C tests (`scripts/host-tests.sh`) now run before the release build, which did not run them before.
 
