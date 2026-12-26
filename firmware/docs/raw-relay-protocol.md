@@ -62,7 +62,7 @@ Every box has a token: 128 random bits as 32 hex characters, made on first boot 
 `Authorization: Bearer <token>` on the `/raw` upgrade and on `POST /api/relay`. Without it, or with a wrong one, `/raw` answers
 `{"t":"error","code":"unauthorized"}` and a close, and `POST /api/relay` answers `401 {"ok":false,"error":"unauthorized"}`. The
 comparison takes the same time wherever the strings differ. `GET /api/relay` is open (a client needs it to find out whether a box
-wants a token: it says `"auth":"bearer"`), and so are `/ws` and `/api/cmd` for now (section 11).
+wants a token: it says `"auth":"bearer"`), and so are `GET /api/info`, `GET /api/usb` and `GET /api/catalog` (read-only). `POST /api/cmd`, `/ws` and the catalog upload need the token too, with the exceptions in section 12.
 
 The token travels as a header and not as a WebSocket subprotocol, because the HTTP server can echo only a fixed
 subprotocol, not a per-box value. A browser cannot set a header on a WebSocket; browsers are kept out by the `Origin` check
@@ -111,8 +111,7 @@ With a saved network that does not exist, the first join attempt was at 5.3 s an
 and `wifi_status` operations of `/api/cmd`); without one, `GET /` is the ToneRelay editor. Holding the BOOT button for 5 s forgets
 the Wi-Fi networks, the hotspot password and the token, and restarts the box, in every profile.
 
-The box keeps up to three Wi-Fi networks, the one joined last first. Three operations of `/api/cmd` concern them (the same open surface as
-the forget-all that was already there):
+The box keeps up to three Wi-Fi networks, the one joined last first. Three operations of `/api/cmd` concern them (what they may do without a token is in section 12):
 
 - `wifi_status` lists the names in `"saved"` (never the passwords).
 - `wifi_forget` with no `ssid` forgets every saved network; with an `ssid` it forgets that one (`"found":false` if it is not saved; an
@@ -233,8 +232,38 @@ off, `mdns-sd` found the box in every run [measured].
 
 ## 11. Open points
 
-1. Whether the token should also gate `/ws` and `/api/cmd`.
+1. (Settled in ToneStrand Box 1.4.1, section 12.) Whether the token should also gate `/ws` and `/api/cmd`.
 2. Whether `stale_session` can be set reliably (what the box can see on re-enumeration).
 3. Browser clients: a page served over https cannot open plain `ws://` to a LAN address (mixed content; localhost
    is exempt). A browser app could use `/raw` only if served over http or if the box offers TLS.
 4. Other targets (a Pi, other ESP32 boards): the contract assumes nothing specific to the P4.
+
+## 12. What needs the token (ToneStrand Box 1.4.1)
+
+| Request | Without a token |
+|---|---|
+| `GET /api/info`, `/api/usb`, `/api/relay`, `/api/catalog`, `GET /` | answered (read-only; they show the box id, pedal presence and the Wi-Fi name and address) |
+| `POST /api/relay`, `/raw`, `/api/audio/*` | refused (as before) |
+| `PUT /api/catalog/*`, `POST /api/catalog/commit` | `401 {"ok":false,"error":"unauthorized"}` |
+| `/ws` | the socket is closed right after the upgrade |
+| `POST /api/cmd` | only the operations below; the body must be sent as `Content-Type: application/json`, otherwise `415` |
+
+With the token, `/api/cmd` and `/ws` run every operation as before.
+
+Without the token, `/api/cmd` answers (always HTTP 200, with `"ok":false` and an `error` when it refuses):
+
+- `ping` and `wifi_status`: to anyone who can reach the box.
+- `wifi_scan`, `wifi_join`, `wifi_forget`, `wifi_ap_password`: only to a device **on the box's own Wi-Fi network** (the request arrived on the
+  box's setup-network address, from an address inside that network's subnet). From any other device the answer is
+  `{"ok":false,"error":"unauthorized"}`. Once the box is on a home network, its own network is off (with a profile that sets
+  `setup_ap_only`), so a page on the home network gets the token first (`POST /api/pair`, a press of BOOT, `GET /api/pair`) and sends it; the ToneStrand Box setup page does this.
+- While the box's own network has no password (`ap_secured` is false), only `wifi_ap_password` works there; `wifi_scan`, `wifi_join` and
+  `wifi_forget` answer `{"ok":false,"error":"set_ap_password_first"}`. The first thing a new box asks for is a password for its own
+  network, so the home Wi-Fi name and password never travel over an open network.
+- Every other operation, the pedal operations included: `{"ok":false,"error":"unauthorized"}`.
+
+This closes the browser case and the case of another device on the home network. It does not make the setup network private
+by itself: a box whose own network is still open lets whoever joins first set its password (a factory reset, BOOT held 5 s, undoes it).
+Traffic is not encrypted, so the home Wi-Fi password is still sent in plain HTTP over the box's own network; with a password on that
+network, over its WPA2.
+

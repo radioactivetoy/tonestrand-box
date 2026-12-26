@@ -62,8 +62,8 @@
   </section>
 
   <section id="appass">
-    <h2>Password for the box's own network</h2>
-    <p class="muted">The box's own network (<span id="apname">ToneStrand Box</span>) is open until you set a password. It is what you join to edit with no Wi-Fi (direct mode: hold BOOT for 2 to 4 seconds). Anyone nearby can join an open network and the editing traffic is not encrypted.</p>
+    <h2 id="apheading">Password for the box's own network</h2>
+    <p id="apintro" class="muted">The box's own network (<span id="apname">ToneStrand Box</span>) is open until you set a password. It is what you join to set up Wi-Fi and to edit with no Wi-Fi (direct mode: hold BOOT for 2 to 4 seconds). Anyone nearby can join an open network and the editing traffic is not encrypted.</p>
     <input id="appw" type="password" placeholder="New password, 8 to 63 characters" autocomplete="new-password" autocapitalize="off" spellcheck="false">
     <button id="setappw" class="quiet">Set password</button>
     <p id="appwmsg" class="muted" role="status"></p>
@@ -71,8 +71,43 @@
 </main>
 <script>
 const $ = (id) => document.getElementById(id)
+// The box obeys Wi-Fi changes from a device on its own network. From any other device (your home network) it wants its token, which
+// it hands out after a press of the BOOT button on the board (the same pairing the app uses). The token stays in this page's memory.
+let token = ''
 const api = (body) =>
-  fetch('/api/cmd', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json())
+  fetch('/api/cmd', {
+    method: 'POST',
+    headers: token ? { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token } : { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then((r) => r.json())
+const NOT_CONFIRMED = 'The box did not hear its BOOT button in time. Try again, and press BOOT once (a short press) when asked.'
+
+async function pair(msg) {
+  const r = await fetch('/api/pair', { method: 'POST' }).then((x) => x.json())
+  if (!r.ok || !r.nonce) {
+    msg.textContent = r.error === 'pairing_busy' ? 'Someone else is pairing with the box. Try again in ' + (r.seconds || 30) + ' seconds.' : NOT_CONFIRMED
+    return false
+  }
+  msg.textContent = 'To change the Wi-Fi from here, press BOOT once on the box (a short press, within ' + r.seconds + ' seconds).'
+  for (let i = 0; i < r.seconds + 2; i++) {
+    await wait(1000)
+    const j = await fetch('/api/pair?nonce=' + encodeURIComponent(r.nonce)).then((x) => x.json())
+    if (j.token) {
+      token = j.token
+      return true
+    }
+    if (j.pairing === false) break
+  }
+  msg.textContent = NOT_CONFIRMED
+  return false
+}
+
+// A Wi-Fi operation: on the box's own network it just works; elsewhere the page asks for a press of BOOT, once.
+async function apiSetup(body, msg) {
+  const r = await api(body)
+  if (r.error !== 'unauthorized' || token) return r
+  return (await pair(msg)) ? api(body) : r
+}
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function show(which) {
@@ -87,7 +122,11 @@ async function scan() {
   $('scan').disabled = true
   $('msg').textContent = 'Looking for networks...'
   try {
-    const j = await api({ op: 'wifi_scan' })
+    const j = await apiSetup({ op: 'wifi_scan' }, $('msg'))
+    if (j.error === 'unauthorized') {
+      $('scan').disabled = false
+      return
+    }
     const seen = new Set()
     const list = (j.aps || []).filter((a) => a.ssid && !seen.has(a.ssid) && seen.add(a.ssid))
     $('net').replaceChildren(
@@ -129,7 +168,8 @@ function renderSaved(j) {
 async function forget(ssid) {
   $('msg').textContent = ''
   try {
-    await api({ op: 'wifi_forget', ssid })
+    const r = await apiSetup({ op: 'wifi_forget', ssid }, $('msg'))
+    if (r.error === 'unauthorized') return
   } catch (e) {
     // The box may drop this page's own connection when the network in use is the one forgotten.
   }
@@ -155,9 +195,9 @@ async function join() {
   if (!ssid) return
   $('join').disabled = true
   $('msg').textContent = 'Connecting...'
-  const r = await api({ op: 'wifi_join', ssid, password: $('pass').value })
+  const r = await apiSetup({ op: 'wifi_join', ssid, password: $('pass').value }, $('msg'))
   if (!r.ok) {
-    $('msg').textContent = 'The box could not use that network.'
+    if (r.error !== 'unauthorized') $('msg').textContent = 'The box could not use that network.'
     $('join').disabled = false
     return
   }
@@ -209,10 +249,12 @@ $('setappw').onclick = async () => {
   $('setappw').disabled = true
   $('appwmsg').textContent = 'Saving...'
   try {
-    const j = await api({ op: 'wifi_ap_password', password: pw })
-    $('appwmsg').textContent = j.ok
-      ? "Saved. The box's own network restarts now: join it again with this password."
-      : j.error || 'The box could not save it.'
+    const j = await apiSetup({ op: 'wifi_ap_password', password: pw }, $('appwmsg'))
+    if (j.error !== 'unauthorized') {
+      $('appwmsg').textContent = j.ok
+        ? "Saved. The box's own network restarts now: join it again with this password, then open this page again to set up Wi-Fi."
+        : j.error || 'The box could not save it.'
+    }
     if (j.ok) $('appw').value = ''
   } catch (e) {
     // The network restarts as it answers, so the reply may never arrive.
@@ -230,6 +272,17 @@ $('change').onclick = () => {
 status()
   .then((j) => {
     if (j.ap) $('apname').textContent = j.ap
+    if (!j.ap_secured && !j.sta) {
+      // Setup starts here: the box's own network is open, so nothing else (Wi-Fi name, Wi-Fi password) travels over it until it has a password.
+      // (A box that is already on your Wi-Fi goes on to the next screen: set the password from there, on the box's own network.)
+      show('none')
+      $('apheading').textContent = 'First, set a password'
+      $('apintro').textContent =
+        "The box's own network (" +
+        (j.ap || 'ToneStrand Box') +
+        ') is open, and anyone nearby could join it. Choose a password for it now (8 to 63 characters). The box restarts that network: join it again with the new password, open this page again, and then you can set up your Wi-Fi.'
+      return
+    }
     if (j.direct) {
       direct = true
       show('setup')
