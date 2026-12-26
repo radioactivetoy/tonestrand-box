@@ -1250,13 +1250,55 @@ static int probe_json(char *out, size_t cap, bool leading_comma)
 static const uint8_t PROBE_HELLO[20] = {0x0c, 0x00, 0x00, 0x28, 0x01, 0x10, 0xef, 0x03, 0x00, 0x00, 0x00, 0x02,
                                         0x00, 0x01, 0x00, 0x21, 0x00, 0x10, 0x00, 0x00};
 
+/* Bench frame log: every transfer of the last check, in order (T = sent, R = received, D = drained before sending), with the time in ms since
+ * the check began, the length of the transfer and its first 32 bytes in hex. Read it from "tidy"."frames" (GET /api/audio/status). */
+#define FLOG_N 40
+static struct {
+    char dir;
+    uint32_t ms;
+    uint16_t len;
+    uint8_t b[32];
+} s_flog[FLOG_N];
+static int s_flog_n;
+static int64_t s_flog_t0;
+static uint32_t s_flog_lost;
+static bool s_real_answer; /* a received frame came from the control channel 0x1001 (a true handshake answer) */
+
+static void flog(char dir, const uint8_t *d, size_t len)
+{
+    if (s_flog_n >= FLOG_N) {
+        s_flog_lost++;
+        return;
+    }
+    s_flog[s_flog_n].dir = dir;
+    s_flog[s_flog_n].ms = (uint32_t)((esp_timer_get_time() - s_flog_t0) / 1000);
+    s_flog[s_flog_n].len = (uint16_t)len;
+    memcpy(s_flog[s_flog_n].b, d, len < 32 ? len : 32);
+    s_flog_n++;
+    if (dir == 'R') {
+        for (size_t at = 0; at + 8 <= len;) { /* frame sources: u24 length, flags, dst, src */
+            uint32_t fl = d[at] | (d[at + 1] << 8) | (d[at + 2] << 16);
+            if ((d[at + 6] | (d[at + 7] << 8)) == 0x1001) {
+                s_real_answer = true;
+            }
+            at += (8 + fl + 3) & ~3u;
+        }
+    }
+}
+
+static int ftx(const uint8_t *d, size_t len, uint32_t to)
+{
+    flog('T', d, len);
+    return helix_usb_send(d, len, to);
+}
+
 /* Sends the handshake once and waits for any answer. */
 static bool probe_hello(int wait_ms, uint32_t *ms, uint32_t *bytes, char *head)
 {
     uint8_t buf[512];
     size_t n = 0;
     int64_t t0 = esp_timer_get_time();
-    if (helix_usb_send(PROBE_HELLO, sizeof(PROBE_HELLO), 500) != 0) {
+    if (ftx(PROBE_HELLO, sizeof(PROBE_HELLO), 500) != 0) {
         return false;
     }
     int64_t end = t0 + (int64_t)wait_ms * 1000;
@@ -1266,6 +1308,7 @@ static bool probe_hello(int wait_ms, uint32_t *ms, uint32_t *bytes, char *head)
             break;
         }
         if (helix_usb_recv(buf, sizeof(buf), &n, (uint32_t)left) == 0 && n > 0) {
+            flog('R', buf, n);
             *ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
             *bytes = (uint32_t)n;
             for (size_t i = 0; i < n && i < 24; i++) {
@@ -1285,6 +1328,7 @@ static void probe_stage(const char *name, bool ok)
 /* recover=true: when the plain handshake is not answered, tries in turn (each followed by another handshake) a resend of the handshake, a
  * SET_INTERFACE of the editing interface (it resets the endpoints' data toggles), CLEAR_FEATURE ENDPOINT_HALT on both endpoints, and the
  * closing message on all three channels. The stage that gets an answer is in `stages`. Nothing here writes to the pedal's presets. */
+static volatile bool s_tidy_full; /* tidy?on=2: the tidy also closes the events and data channels */
 static const char *s_probe_skip = ""; /* why the last run_probe refused to run (read by the tidy status) */
 
 static int run_probe(bool boot, bool recover)
@@ -1306,6 +1350,13 @@ static int run_probe(bool boot, bool recover)
         uint8_t bye[16] = {0x08, 0x00, 0x00, 0x18, 0x01, 0x10, 0xef, 0x03, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00};
         uint8_t buf[512];
         size_t n = 0;
+        s_flog_n = 0;
+        s_flog_lost = 0;
+        s_real_answer = false;
+        s_flog_t0 = esp_timer_get_time();
+        while (helix_usb_recv(buf, sizeof(buf), &n, 300) == 0 && n > 0) { /* what the pedal still sends from an earlier session */
+            flog('D', buf, n);
+        }
         ok = probe_hello(1500, &ms, &bytes, head);
         probe_stage("hello", ok);
         if (!ok && recover) {
@@ -1345,7 +1396,7 @@ static int run_probe(bool boot, bool recover)
                     for (int sq = 0; sq < 4; sq += 2) {
                         uint8_t cl[16] = {0x08, 0x00, 0x00, 0x18, (uint8_t)dev[c], (uint8_t)(dev[c] >> 8), (uint8_t)host[c], (uint8_t)(host[c] >> 8),
                                           0x00, (uint8_t)sq, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00};
-                        helix_usb_send(cl, sizeof(cl), 300);
+                        ftx(cl, sizeof(cl), 300);
                         vTaskDelay(pdMS_TO_TICKS(50));
                     }
                 }
@@ -1357,9 +1408,23 @@ static int run_probe(bool boot, bool recover)
         }
         if (ok) {
             while (helix_usb_recv(buf, sizeof(buf), &n, 100) == 0) { /* anything else it sent first */
+                flog('D', buf, n);
             }
-            if (helix_usb_send(bye, sizeof(bye), 500) == 0 && helix_usb_recv(buf, sizeof(buf), &n, 500) == 0 && n > 0) {
+            if (ftx(bye, sizeof(bye), 500) == 0 && helix_usb_recv(buf, sizeof(buf), &n, 500) == 0 && n > 0) {
+                flog('R', buf, n);
                 closed = true;
+            }
+            if (s_tidy_full && !boot) { /* also close the events and data channels, which ToneStrand opened too */
+                static const uint16_t dv[2] = {0x1002, 0x1080};
+                static const uint16_t hs[2] = {0x03f0, 0x03ed};
+                for (int c = 0; c < 2; c++) {
+                    uint8_t cl[16] = {0x08, 0x00, 0x00, 0x18, (uint8_t)dv[c], (uint8_t)(dv[c] >> 8), (uint8_t)hs[c], (uint8_t)(hs[c] >> 8),
+                                      0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00};
+                    ftx(cl, sizeof(cl), 300);
+                    while (helix_usb_recv(buf, sizeof(buf), &n, 150) == 0 && n > 0) {
+                        flog('R', buf, n);
+                    }
+                }
             }
         }
         helix_usb_close();
@@ -1467,12 +1532,21 @@ void tonerelay_audcap_session_ended(void)
 /* "tidy":{...} for /api/audio/status and the tidy switch: the result of the last tidy is also in editing_probe.last (boot false, at_s). */
 static int tidy_json(char *out, size_t cap, bool leading_comma)
 {
-    return snprintf(out, cap,
-                    "%s\"tidy\":{\"on\":%s,\"clients_gone\":%lu,\"while_off\":%lu,\"started\":%lu,\"ran\":%lu,\"skipped\":%lu,"
-                    "\"last\":\"%s\",\"last_started_s\":%lu,\"last_finished_s\":%lu}",
-                    leading_comma ? "," : "", s_tidy ? "true" : "false", (unsigned long)s_tidy_st.calls, (unsigned long)s_tidy_st.calls_off,
-                    (unsigned long)s_tidy_st.started, (unsigned long)s_tidy_st.ran, (unsigned long)s_tidy_st.skipped, s_tidy_st.last,
-                    (unsigned long)s_tidy_st.last_at_s, (unsigned long)s_tidy_st.last_end_s);
+    int n = snprintf(out, cap,
+                     "%s\"tidy\":{\"on\":%s,\"full\":%s,\"clients_gone\":%lu,\"while_off\":%lu,\"started\":%lu,\"ran\":%lu,\"skipped\":%lu,"
+                     "\"last\":\"%s\",\"last_started_s\":%lu,\"last_finished_s\":%lu,\"real_answer\":%s,\"frames_lost\":%lu,\"frames\":[",
+                     leading_comma ? "," : "", s_tidy ? "true" : "false", s_tidy_full ? "true" : "false", (unsigned long)s_tidy_st.calls,
+                     (unsigned long)s_tidy_st.calls_off, (unsigned long)s_tidy_st.started, (unsigned long)s_tidy_st.ran,
+                     (unsigned long)s_tidy_st.skipped, s_tidy_st.last, (unsigned long)s_tidy_st.last_at_s, (unsigned long)s_tidy_st.last_end_s,
+                     s_real_answer ? "true" : "false", (unsigned long)s_flog_lost);
+    for (int i = 0; i < s_flog_n && (size_t)n + 110 < cap; i++) {
+        n += snprintf(out + n, cap - n, "%s\"%c +%lums len %u ", i ? "," : "", s_flog[i].dir, (unsigned long)s_flog[i].ms, s_flog[i].len);
+        for (int k = 0; k < 32 && k < s_flog[i].len; k++) {
+            n += snprintf(out + n, cap - n, "%02x", s_flog[i].b[k]);
+        }
+        n += snprintf(out + n, cap - n, "\"");
+    }
+    return n + snprintf(out + n, cap - n, "]}");
 }
 
 static esp_err_t api_tidy(httpd_req_t *req)
@@ -1482,13 +1556,19 @@ static esp_err_t api_tidy(httpd_req_t *req)
     }
     char q[24], on[4] = "";
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "on", on, sizeof(on)) == ESP_OK) {
-        s_tidy = on[0] == '1';
+        s_tidy = on[0] == '1' || on[0] == '2';
+        s_tidy_full = on[0] == '2';
     }
-    char out[300];
-    int n = snprintf(out, sizeof(out), "{\"ok\":true,");
-    n += tidy_json(out + n, sizeof(out) - n, false);
-    snprintf(out + n, sizeof(out) - n, "}");
-    return reply(req, "200 OK", out);
+    char *out = malloc(5120);
+    if (!out) {
+        return err_reply(req, "500 Internal Server Error", "memory", "no memory");
+    }
+    int n = snprintf(out, 5120, "{\"ok\":true,");
+    n += tidy_json(out + n, 5120 - n, false);
+    snprintf(out + n, 5120 - n, "}");
+    esp_err_t r = reply(req, "200 OK", out);
+    free(out);
+    return r;
 }
 
 static esp_err_t api_restart(httpd_req_t *req)
@@ -1544,19 +1624,19 @@ static esp_err_t api_status(httpd_req_t *req)
     if (st == ST_DONE && !s_store.data) {
         state = "idle";
     }
-    char *b = malloc(3584);
+    char *b = malloc(7168);
     if (!b) {
         return err_reply(req, "500 Internal Server Error", "no_memory", "out of memory");
     }
     uint32_t frames = (st == ST_RUNNING) ? (uint32_t)s_stats.frames : s_store.data ? s_store.frames : 0;
-    int n = snprintf(b, 3584,
+    int n = snprintf(b, 7168,
                      "{\"ok\":true,\"version\":1,\"state\":\"%s\",\"id\":%lu,\"seconds\":%lu,\"rate\":%d,\"format\":\"s24le\","
                      "\"frames\":%lu,\"pairs\":[\"12\",\"34\",\"56\",\"78\"]",
                      state, (unsigned long)s_id, (unsigned long)s_seconds, RATE, (unsigned long)frames);
     if ((st == ST_DONE || st == ST_ERROR) && s_ran && s_store.data && s_store.frames > 0) {
         const audcap_stats_t *a = &s_stats;
         uint32_t audio_ms = (uint32_t)(a->frames * 1000 / RATE);
-        n += snprintf(b + n, 3584 - n,
+        n += snprintf(b + n, 7168 - n,
                       ",\"quality\":{\"setup_ms\":%lu,\"stop_ms\":%lu,\"levels_ms\":%lu,\"audio_ms\":%lu,\"wall_ms\":%lu,\"missing_ms\":%ld,\"dropouts\":%lu,\"longest_dropout_us\":%lu,"
                       "\"editing_session_open\":%s,\"edit_channel_read\":%s,\"edit_channel_bytes\":%lu},\"levels\":[",
                       (unsigned long)s_setup_ms, (unsigned long)s_stop_ms, (unsigned long)s_levels_ms,
@@ -1566,30 +1646,30 @@ static esp_err_t api_status(httpd_req_t *req)
             char pk[16], rm[16];
             fmt_db(pk, sizeof(pk), s_lv[c].peak_db);
             fmt_db(rm, sizeof(rm), s_lv[c].rms_db);
-            n += snprintf(b + n, 3584 - n, "%s{\"channel\":%lu,\"peak_db\":%s,\"rms_db\":%s,\"clipped\":%lu}", c ? "," : "",
+            n += snprintf(b + n, 7168 - n, "%s{\"channel\":%lu,\"peak_db\":%s,\"rms_db\":%s,\"clipped\":%lu}", c ? "," : "",
                           (unsigned long)(c + 1), pk, rm, (unsigned long)s_lv[c].clipped);
         }
-        n += snprintf(b + n, 3584 - n, "]");
+        n += snprintf(b + n, 7168 - n, "]");
     }
     {
         char lvs[16];
         fmt_db(lvs, sizeof(lvs), s_sig_db);
         if (s_sig_on) {
-            n += snprintf(b + n, 3584 - n, ",\"signal\":{\"kind\":\"sweep\",\"level_db\":%s,\"played\":%s,\"muted\":%s}", lvs,
+            n += snprintf(b + n, 7168 - n, ",\"signal\":{\"kind\":\"sweep\",\"level_db\":%s,\"played\":%s,\"muted\":%s}", lvs,
                           s_play_pos > (uint32_t)SIG_LEAD_S * RATE ? "true" : "false", s_sig_muted ? "true" : "false");
         } else {
-            n += snprintf(b + n, 3584 - n, ",\"signal\":{\"kind\":\"none\",\"played\":false}");
+            n += snprintf(b + n, 7168 - n, ",\"signal\":{\"kind\":\"none\",\"played\":false}");
         }
     }
-    n += wifi_json(b + n, 3584 - n);
-    n += probe_json(b + n, 3584 - n, true);
+    n += wifi_json(b + n, 7168 - n);
+    n += probe_json(b + n, 7168 - n, true);
 #if CONFIG_TONERELAY_AUDIO_TEST
-    n += tidy_json(b + n, 3584 - n, true);
+    n += tidy_json(b + n, 7168 - n, true);
 #endif
     if (st == ST_ERROR || partial_error) {
-        n += snprintf(b + n, 3584 - n, ",\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}", s_code[0] ? s_code : "usb_failed", s_err);
+        n += snprintf(b + n, 7168 - n, ",\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}", s_code[0] ? s_code : "usb_failed", s_err);
     } else {
-        n += snprintf(b + n, 3584 - n, ",\"error\":null}");
+        n += snprintf(b + n, 7168 - n, ",\"error\":null}");
     }
     esp_err_t e = reply(req, "200 OK", b);
     free(b);
