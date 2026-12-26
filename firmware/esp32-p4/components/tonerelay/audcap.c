@@ -1306,6 +1306,17 @@ static void flog(char dir, const uint8_t *d, size_t len)
     }
 }
 
+/* Reads and logs whatever arrives for at most max_ms (a pedal with a live session never goes quiet, so a gap alone must not end it). */
+static void fdrain(char dir, uint32_t max_ms, uint32_t gap_ms)
+{
+    uint8_t b[512];
+    size_t n = 0;
+    int64_t end = esp_timer_get_time() + (int64_t)max_ms * 1000;
+    while (esp_timer_get_time() < end && helix_usb_recv(b, sizeof(b), &n, gap_ms) == 0 && n > 0) {
+        flog(dir, b, n);
+    }
+}
+
 static int ftx(const uint8_t *d, size_t len, uint32_t to)
 {
     flog('T', d, len);
@@ -1348,7 +1359,7 @@ static void probe_stage(const char *name, bool ok)
 /* recover=true: when the plain handshake is not answered, tries in turn (each followed by another handshake) a resend of the handshake, a
  * SET_INTERFACE of the editing interface (it resets the endpoints' data toggles), CLEAR_FEATURE ENDPOINT_HALT on both endpoints, and the
  * closing message on all three channels. The stage that gets an answer is in `stages`. Nothing here writes to the pedal's presets. */
-static volatile bool s_tidy_full; /* tidy?on=2: the tidy also closes the events and data channels */
+static volatile bool s_tidy_full = true; /* tidy?on=2: the tidy also closes the events and data channels */
 static const char *s_probe_skip = ""; /* why the last run_probe refused to run (read by the tidy status) */
 
 static int run_probe(bool boot, bool recover)
@@ -1424,16 +1435,13 @@ static int run_probe(bool boot, bool recover)
                         vTaskDelay(pdMS_TO_TICKS(50));
                     }
                 }
-                while (helix_usb_recv(buf, sizeof(buf), &n, 100) == 0) {
-                }
+                fdrain('R', 300, 100);
                 ok = probe_hello(1200, &ms, &bytes, head);
                 probe_stage("closeall", ok);
             }
         }
         if (ok) {
-            while (helix_usb_recv(buf, sizeof(buf), &n, 100) == 0) { /* anything else it sent first */
-                flog('D', buf, n);
-            }
+            fdrain('D', 300, 100); /* anything else it sent first */
             if (ftx(bye, sizeof(bye), 500) == 0 && helix_usb_recv(buf, sizeof(buf), &n, 500) == 0 && n > 0) {
                 flog('R', buf, n);
                 closed = true;
@@ -1445,9 +1453,7 @@ static int run_probe(bool boot, bool recover)
                     uint8_t cl[16] = {0x08, 0x00, 0x00, 0x18, (uint8_t)dv[c], (uint8_t)(dv[c] >> 8), (uint8_t)hs[c], (uint8_t)(hs[c] >> 8),
                                       0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00};
                     ftx(cl, sizeof(cl), 300);
-                    while (helix_usb_recv(buf, sizeof(buf), &n, 150) == 0 && n > 0) {
-                        flog('R', buf, n);
-                    }
+                    fdrain('R', 250, 150);
                 }
             }
         }
@@ -1510,7 +1516,7 @@ static void restart_task(void *arg)
 /* Bench experiment (off until switched on with POST /api/audio/tidy?on=1): about half a second after a client has gone, runs the same
  * check as POST /api/audio/probe, which sends the handshake and, when it is answered, the closing message. ToneStrand ends a session
  * with neither, and a restart after one such session left the pedal not answering, while a restart after a probe was not tried yet. */
-static volatile bool s_tidy;
+static volatile bool s_tidy = true; /* bench builds tidy by default: all three channels are closed after a client leaves */
 static struct {
     uint32_t calls;         /* clients that went away (the relay asked) */
     uint32_t calls_off;     /* ... while the tidy was switched off */
