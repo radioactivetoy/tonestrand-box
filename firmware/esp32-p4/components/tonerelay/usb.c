@@ -303,6 +303,35 @@ static void client_event(const usb_host_client_event_msg_t *msg, void *arg)
     }
 }
 
+/* The USB host library sends DEV_GONE only to clients that hold the device open, and this client opens it just for a moment when it
+ * enumerates (note_hx). So an unplug while nobody has the pedal open (or within 2 s after a close) never clears `s_present`. Ask the host for
+ * the list of attached addresses instead (no device is opened) and clear the flag when ours is gone. While a session holds the device the
+ * event is reliable, so this does nothing then. A replug that arrives while the list is read is left alone (the generation changed). */
+static void refresh_present(void)
+{
+    if (!s_present || s_open || s_closing || !s_client) {
+        return;
+    }
+    uint32_t gen = s_enum_gen;
+    uint8_t addr = s_addr;
+    uint8_t addrs[8];
+    int n = 0;
+    if (usb_host_device_addr_list_fill(8, addrs, &n) != ESP_OK) {
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        if (addrs[i] == addr) {
+            return;
+        }
+    }
+    if (s_enum_gen != gen || s_open || s_closing || !s_present) {
+        return;
+    }
+    ESP_LOGW(TAG, "HX device gone (found missing from the USB list while idle)");
+    s_present = false;
+    s_enum_gen++;
+}
+
 static void adopt_present(void)
 {
     uint8_t addrs[8];
@@ -547,6 +576,7 @@ static bool finish_close(int wait_ms)
 int helix_usb_open(uint16_t *pid_out)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    refresh_present();
     if (!s_present) {
         set_err("not present");
         xSemaphoreGive(s_lock);
@@ -806,6 +836,7 @@ void helix_usb_cached_strings(char *product, size_t plen, char *serial, size_t s
 
 bool helix_usb_present(void)
 {
+    refresh_present();
     return s_present;
 }
 
