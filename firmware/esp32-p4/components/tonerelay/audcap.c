@@ -1264,8 +1264,28 @@ static int64_t s_flog_t0;
 static uint32_t s_flog_lost;
 static bool s_real_answer; /* a received frame came from the control channel 0x1001 (a true handshake answer) */
 
+static uint32_t s_dr_n, s_dr_bytes; /* drained transfers (not listed one by one) */
+static uint32_t s_dr_src[3];        /* ... by sender: 0x1001, 0x1002, 0x1080 */
+static uint8_t s_dr_last[32];
+static uint16_t s_dr_last_len;
+
 static void flog(char dir, const uint8_t *d, size_t len)
 {
+    if (dir == 'D') {
+        s_dr_n++;
+        s_dr_bytes += (uint32_t)len;
+        for (size_t at = 0; at + 8 <= len;) {
+            uint32_t fl = d[at] | (d[at + 1] << 8) | (d[at + 2] << 16);
+            uint16_t src = (uint16_t)(d[at + 6] | (d[at + 7] << 8));
+            s_dr_src[src == 0x1001 ? 0 : src == 0x1002 ? 1 : 2]++;
+            at += (8 + fl + 3) & ~3u;
+        }
+        s_dr_last_len = (uint16_t)len;
+        memcpy(s_dr_last, d, len < 32 ? len : 32);
+        if (s_dr_n > 2) {
+            return;
+        }
+    }
     if (s_flog_n >= FLOG_N) {
         s_flog_lost++;
         return;
@@ -1354,7 +1374,11 @@ static int run_probe(bool boot, bool recover)
         s_flog_lost = 0;
         s_real_answer = false;
         s_flog_t0 = esp_timer_get_time();
-        while (helix_usb_recv(buf, sizeof(buf), &n, 300) == 0 && n > 0) { /* what the pedal still sends from an earlier session */
+        s_dr_n = s_dr_bytes = 0;
+        s_dr_src[0] = s_dr_src[1] = s_dr_src[2] = 0;
+        s_dr_last_len = 0;
+        /* what the pedal still sends from an earlier session: at most 600 ms, so a session that never goes quiet cannot hold the check */
+        while (esp_timer_get_time() - s_flog_t0 < 600000 && helix_usb_recv(buf, sizeof(buf), &n, 100) == 0 && n > 0) {
             flog('D', buf, n);
         }
         ok = probe_hello(1500, &ms, &bytes, head);
@@ -1534,11 +1558,16 @@ static int tidy_json(char *out, size_t cap, bool leading_comma)
 {
     int n = snprintf(out, cap,
                      "%s\"tidy\":{\"on\":%s,\"full\":%s,\"clients_gone\":%lu,\"while_off\":%lu,\"started\":%lu,\"ran\":%lu,\"skipped\":%lu,"
-                     "\"last\":\"%s\",\"last_started_s\":%lu,\"last_finished_s\":%lu,\"real_answer\":%s,\"frames_lost\":%lu,\"frames\":[",
+                     "\"last\":\"%s\",\"last_started_s\":%lu,\"last_finished_s\":%lu,\"real_answer\":%s,\"frames_lost\":%lu,\"drained\":{\"n\":%lu,\"bytes\":%lu,\"from_1001\":%lu,\"from_1002\":%lu,\"from_1080\":%lu,\"last\":\"",
                      leading_comma ? "," : "", s_tidy ? "true" : "false", s_tidy_full ? "true" : "false", (unsigned long)s_tidy_st.calls,
                      (unsigned long)s_tidy_st.calls_off, (unsigned long)s_tidy_st.started, (unsigned long)s_tidy_st.ran,
                      (unsigned long)s_tidy_st.skipped, s_tidy_st.last, (unsigned long)s_tidy_st.last_at_s, (unsigned long)s_tidy_st.last_end_s,
-                     s_real_answer ? "true" : "false", (unsigned long)s_flog_lost);
+                     s_real_answer ? "true" : "false", (unsigned long)s_flog_lost, (unsigned long)s_dr_n, (unsigned long)s_dr_bytes,
+                     (unsigned long)s_dr_src[0], (unsigned long)s_dr_src[1], (unsigned long)s_dr_src[2]);
+    for (int k = 0; k < 32 && k < s_dr_last_len; k++) {
+        n += snprintf(out + n, cap - n, "%02x", s_dr_last[k]);
+    }
+    n += snprintf(out + n, cap - n, "\"},\"frames\":[");
     for (int i = 0; i < s_flog_n && (size_t)n + 110 < cap; i++) {
         n += snprintf(out + n, cap - n, "%s\"%c +%lums len %u ", i ? "," : "", s_flog[i].dir, (unsigned long)s_flog[i].ms, s_flog[i].len);
         for (int k = 0; k < 32 && k < s_flog[i].len; k++) {
