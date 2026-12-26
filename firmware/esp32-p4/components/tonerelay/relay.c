@@ -621,7 +621,7 @@ static esp_err_t relay_api(httpd_req_t *req)
     tonerelay_profile_id(id, sizeof(id));
     char out[640];
     snprintf(out, sizeof(out),
-             "{\"ok\":true,\"relay_only\":%s,\"client\":%s,\"proto\":%d,\"profile\":\"%s\",\"auth\":\"bearer\",\"id\":\"%s\",\"direct\":%s,"
+             "{\"ok\":true,\"relay_only\":%s,\"client\":%s,\"proto\":%d,\"profile\":\"%s\",\"auth\":\"bearer\",\"id\":\"%s\",\"direct\":%s,\"diag\":1,"
              "\"pedal\":{\"present\":%s,\"pid\":\"0x%04x\",\"vid\":\"0x0e41\",\"product\":\"%s\",\"serial\":\"%s\"}" AUDIO_CAP "}",
              s_relay_only ? "true" : "false", s_active ? "true" : "false", PROTO, tonerelay_profile()->name, id, tonerelay_wifi_direct() ? "true" : "false",
              helix_usb_present() ? "true" : "false", (unsigned)helix_usb_pid(), pe, se);

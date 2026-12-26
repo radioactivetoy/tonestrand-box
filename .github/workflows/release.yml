@@ -16,7 +16,15 @@ permissions:
   actions: write
 
 jobs:
+  host-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Firmware tests on the PC
+        run: scripts/host-tests.sh
+
   firmware:
+    needs: host-test
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:

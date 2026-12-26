@@ -53,6 +53,8 @@ idf_component_register(
         "usb_midi.c"
         "audcap.c"
         "audcap_core.c"
+        "diag.c"
+        "diag_core.c"
         "tonerelay.c"
         "c6_ota.c"
         "catalog.c"
