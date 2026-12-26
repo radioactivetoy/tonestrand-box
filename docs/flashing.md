@@ -43,6 +43,6 @@ None to install in the cases seen upstream (macOS, Windows 11, Ubuntu): the boar
 - **The setup network does not appear.** Wait about 10 seconds after power-up. Phones can also keep an old list for a few minutes.
 - **The Wi-Fi scan list is empty.** The C6 may have the wrong firmware; see [the C6 notes](dev/c6-coprocessor.md).
 - **ToneStrand does not find the pedal.** Replug the pedal's USB cable; if it is still stuck, unplug its 9 V power for a moment.
-- **ToneStrand says the pedal did not answer the opening handshake.** After a restart of the box with ToneStrand connected (a RESET press, a power cut, a crash) the pedal's editing channel can stay silent. Switch the box's power off and on, or replug the pedal's USB cable. Restarts the box starts itself, and closing ToneStrand first, no longer cause it.
+- **ToneStrand says the pedal did not answer the opening handshake.** After a restart of the box with ToneStrand connected (a RESET press, a crash) the pedal's editing channel can stay silent. Replug the pedal's USB cable, or take all power off the box and switch it on. Restarts the box starts itself, and closing ToneStrand first, no longer cause it.
 - **Do not hold BOOT while the board powers up.** That starts the chip's download mode instead of the firmware.
 - **The iPad or Mac lists the box but will not connect (Bluetooth MIDI).** See [Bluetooth MIDI](bluetooth-midi.md#if-the-ipad-lists-the-box-but-will-not-connect).
