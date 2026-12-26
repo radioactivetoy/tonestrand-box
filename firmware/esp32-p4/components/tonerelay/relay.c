@@ -384,6 +384,9 @@ static esp_err_t raw_handler(httpd_req_t *req)
         }
         xSemaphoreGive(s_mu);
 
+#if CONFIG_TONERELAY_AUDIO_TEST
+        tonerelay_audcap_yield(3000); /* a running tidy of the pedal gives way instead of refusing the client */
+#endif
         if (helix_usb_claimed()) {
             return refuse(req, "box_session_open");
         }
