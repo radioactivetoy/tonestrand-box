@@ -16,6 +16,8 @@ press or a crash while ToneStrand is connected**, and after installing 1.4.1 or 
 1. Unplug the pedal's USB cable from the Box and plug it in again, or
 2. take all power off the Box (the pedal's USB port loses power too), wait about 10 seconds, switch it on.
 
+**Known issues in 1.5.0.** Now and then a new connection to the Box fails: try again, it usually works. If the Box restarts during or right after a connection, the pedal can stop answering until the Box is switched off and on or the pedal's cable is replugged (one test on one Box saw it after five quick restarts in a row; whether it is new in 1.5.0 is not known, and a fix is being tested). A client that connects right after another one has left now waits up to 4 seconds for the Box to close the previous session.
+
 Pressing RESET does not free it. If it keeps happening, run ToneStrand's **Gig check** (connection menu): it shows crashes,
 power dips and low memory.
 
@@ -71,6 +73,19 @@ Do not hold BOOT while plugging the power in: that starts the chip's download mo
 | "another computer is using the pedal through this box" | Disconnect the other ToneStrand; the Box serves one editor at a time. |
 | "the box lost USB contact with the pedal" | Check the USB cable and the pedal's power. Gig check counts how often the pedal dropped off the port. |
 
+## Updates over Wi-Fi (1.5.0 and newer)
+
+ToneStrand's **Update the Box** window (connection menu, with the Box connected; disconnect from the pedal first) sends a release over Wi-Fi in about two minutes. Don't switch the Box off and keep the router on until it says Done.
+
+| You see | What to do |
+|---|---|
+| "can only be installed with the USB cable" | **The first move to 1.5.0 needs the cable**: a Box on 1.4.x has a different flash layout and no update feature. Install 1.5.0 with the web installer or `scripts/flash.sh` (Wi-Fi, token and pairings stay; the catalog is erased). |
+| The Box went back to its old version | The new version did not stay up, or the chip restarted by itself on its first start (a rare start-up fault). The window says which and offers **Send the update again**; after two start-up faults in a row switch the Box off and on, wait a minute and try later. |
+| The Box refuses the file | It accepts only an image signed with the release key, refuses older versions and needs the pairing token. Pair again if needed. |
+| ToneStrand cannot connect after the update | Wait a minute; if the pedal still does not answer, switch the Box off and on once. |
+
+Details: [dev/ota.md](dev/ota.md), [OTA protocol](../firmware/docs/ota-protocol.md).
+
 ## Flashing
 
 | You see | What to do |
@@ -85,7 +100,7 @@ More in [flashing](flashing.md#troubleshooting).
 
 ## Bluetooth MIDI
 
-See [Bluetooth MIDI](bluetooth-midi.md#if-the-ipad-lists-the-box-but-will-not-connect). It has not been tested on this fork.
+Off by default since 1.5.0, also on a Box updated from an older release: switch it on in ToneStrand's Settings > Pedal, ToneStrand Boxes (the Box restarts). While it is on, anyone in range can pair and Wi-Fi gets slower. See [Bluetooth MIDI](bluetooth-midi.md#if-the-ipad-lists-the-box-but-will-not-connect). It has not been tested on this fork.
 
 ## Still stuck?
 
