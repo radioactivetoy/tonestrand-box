@@ -59,6 +59,7 @@ idf_component_register(
         "ota_core.c"
         "ota_sig.c"
         "tonerelay.c"
+        "cache_arb.c"
         "c6_ota.c"
         "catalog.c"
         "www_embed.c"
