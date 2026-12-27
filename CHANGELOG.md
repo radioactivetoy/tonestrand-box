@@ -5,6 +5,7 @@ Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helr
 ## Unreleased
 
 - Fix: switching Bluetooth MIDI on or off (the restart the Box starts itself) now closes the pedal's session first, like every other restart (update, reset button, failed trial). Before, the app could disconnect and switch Bluetooth within 0.1 s, so the restart could land in the middle of the check that closes the previous session. Not tested on a Box.
+- Docs: the host version of the Wi-Fi chip software is 2.12.13 (the docs said 2.12.0); the update docs now say when the app writes the Wi-Fi chip; the Bluetooth pairing window is no longer listed as planned.
 - The Bluetooth MIDI parser's host test (`test/blemidi_test.c`) now runs in `scripts/host-tests.sh`, so CI runs it; it was never wired in.
 
 ## 1.5.0 (27 Dec 2026): updates over Wi-Fi

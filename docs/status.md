@@ -9,7 +9,7 @@ Last updated 27 Dec 2026 (release 1.5.0). "Verified" means we did it on our boar
 | Cold build in WSL2 (Ubuntu, ESP-IDF 5.5.7, pinned stable Rust 1.100.0) | Works, about 60 s with warm downloads |
 | Build of the ESP32-C6 firmware by `scripts/build.sh` | Works; rebuild from a clean tree reproduces a working image |
 | Flash from Windows with `espflash` 4.7.0 (COM port) | Works |
-| C6 co-processor firmware after boot | 2.12.13 (host side 2.12.0) |
+| C6 co-processor firmware after boot | 2.12.13 (host side 2.12.13, the pinned `esp_hosted` version) |
 | Wi-Fi scan | Lists networks (it was empty before the fix) |
 | Join a home 2.4 GHz network | Works; the box answers on the LAN |
 | Bluetooth LE | Off by default (switch, saved in the box; no stack started while off); advertises when switched on, and Wi-Fi gets slower (one run: ping 7 ms off, 48 ms on) |
@@ -61,6 +61,6 @@ Found in a code review of the changes and of the inherited firmware, 18 Nov 2026
 
 ## Planned
 
-1. Test Bluetooth MIDI from a phone, iPad or Mac, and give it a pairing window (upstream has none).
+1. Test Bluetooth MIDI from a phone, iPad or Mac. A pairing window for it is not planned for now (the switch is off by default).
 2. Bluetooth editing is deferred: direct mode already covers "no router" at Wi-Fi speed. Wi-Fi Direct is not possible on ESP-IDF. If it is ever built: a BLE GATT service carrying the same raw relay, bonding and a BOOT pairing window, with Bluetooth MIDI kept through separate switches.
 3. A ToneStrand Box case with our own mark; a status page; other pedals and boards. (Updates over Wi-Fi: see [updates over Wi-Fi](dev/ota.md).)
