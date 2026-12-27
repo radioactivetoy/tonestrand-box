@@ -30,7 +30,7 @@ printf 'CONFIG_APP_PROJECT_VER_FROM_CONFIG=y\nCONFIG_APP_PROJECT_VER="%s"\n' "${
 # Bench only: BOX_OTA_BROKEN=1 (see below) builds a version that fails 8 s after it starts, to try the way back after an update.
 # 1 = abort, 2 = one core hangs, 3 = the web server's task hangs, 4 = Wi-Fi switched off. Any other value stops the build (a mode that is silently ignored once gave a build that was not broken).
 if [[ -n "${BOX_OTA_BROKEN:-}" ]]; then
-  [[ "$BOX_OTA_BROKEN" =~ ^[1-4]$ ]] || { echo "BOX_OTA_BROKEN must be 1, 2, 3 or 4 (got '$BOX_OTA_BROKEN')" >&2; exit 1; }
+  [[ "$BOX_OTA_BROKEN" =~ ^[1-5]$ ]] || { echo "BOX_OTA_BROKEN must be 1, 2, 3, 4 or 5 (got '$BOX_OTA_BROKEN')" >&2; exit 1; }
   printf 'CONFIG_TONERELAY_OTA_BROKEN_TEST=%s\n' "$BOX_OTA_BROKEN" >> sdkconfig.version.defaults
   echo "OTA broken test mode $BOX_OTA_BROKEN is on in this build"
 fi

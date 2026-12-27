@@ -63,6 +63,8 @@ Get-Content -Raw ota-signing-key.pem | gh secret set OTA_SIGNING_KEY --repo radi
 
 ## Try-out builds
 
+Bench-only broken modes (workflow input `broken`, never for a tag): 1 crash, 2 a core hangs, 3 the web server hangs, 4 Wi-Fi off, 5 the web socket accepts any token (the trial's web socket check must see it and send the Box back).
+
 `firmware/esp32-p4/ota/test-signing-key.pem` is a public throwaway key and `ota/test-pubkey.pem` is its public half. For the bench, run the Release workflow by hand ("Run workflow") with `testkey` set to `true`: it then builds with the test public key instead of the release one and signs with the test private key (optionally also `version`, and `broken` = `1` or `2` for a build that fails on purpose, to try the way back). Such a build trusts a key everyone can read: never put it on a Box that is not on the bench. A tag can never use the test key, and the workflow refuses a tag build whose `ota_pubkey.pem` is the test key. A run without `testkey` uses the release key and needs the secret.
 
 ## Open points

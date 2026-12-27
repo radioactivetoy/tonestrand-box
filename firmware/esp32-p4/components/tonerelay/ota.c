@@ -407,23 +407,23 @@ static bool http_answers(void)
     return s_probe_ran;
 }
 
-/* The app talks to the Box over the web socket at /ws (and /raw), so "the web server answers a queued job" is not enough: a version whose web socket
- * upgrade is broken would still look healthy. Here the Box connects to itself on the loopback address, asks for the upgrade with its own token and
- * expects "101 Switching Protocols" and a socket that stays open (a refused token closes it). It touches neither the pedal nor the relay. */
-static bool ws_answers(void)
+/* The app talks to the Box over the web socket at /ws, so "the web server answers a queued job" is not enough. ESP-IDF 5.5.5 stopped calling
+ * the handler for the upgrade request, and a version that skipped our checks after the upgrade still answered 101 and stayed open. So this tests
+ * the behaviour, on the loopback address (no pedal, no relay): with the Box's own token an {"op":"ping"} must be answered with a pong; with a
+ * wrong token the Box must NOT answer it (it closes the socket). Both together prove that our post-handshake check runs and decides. */
+static bool ws_try(const char *token, bool *answered)
 {
-    char token[40];
-    tonerelay_relay_token(token, sizeof(token));
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         return false;
     }
-    struct timeval tv = {.tv_sec = 2, .tv_usec = 0};
+    struct timeval tv = {.tv_sec = 1, .tv_usec = 500000};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(80)};
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    bool ok = false;
+    *answered = false;
+    bool upgraded = false;
     if (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0) {
         char req[256];
         int n = snprintf(req, sizeof(req),
@@ -431,24 +431,49 @@ static bool ws_answers(void)
                          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
                          "Authorization: Bearer %s\r\n\r\n",
                          token);
-        char resp[160] = "";
+        char resp[400];
+        int got = 0;
         if (send(fd, req, n, 0) == n) {
-            int r = recv(fd, resp, sizeof(resp) - 1, 0);
-            if (r > 0) {
-                resp[r] = 0;
-                if (strstr(resp, " 101 ") != NULL) {
-                    /* still open after the token check? A refusal closes the socket right after the answer. */
-                    vTaskDelay(pdMS_TO_TICKS(300));
-                    char c;
-                    int k = recv(fd, &c, 1, MSG_DONTWAIT);
-                    ok = !(k == 0 || (k < 0 && errno != EWOULDBLOCK && errno != EAGAIN));
+            /* a masked text frame with a zero mask key: the payload is then sent as is */
+            static const char ping[] = "{\"op\":\"ping\"}";
+            uint8_t frame[6 + sizeof(ping)];
+            size_t plen = sizeof(ping) - 1;
+            frame[0] = 0x81;
+            frame[1] = 0x80 | (uint8_t)plen;
+            memset(frame + 2, 0, 4);
+            memcpy(frame + 6, ping, plen);
+            for (int round = 0; round < 3; round++) {
+                int r = recv(fd, resp + got, sizeof(resp) - 1 - got, 0);
+                if (r <= 0) {
+                    break; /* closed or nothing more */
+                }
+                got += r;
+                resp[got] = 0;
+                if (!upgraded && strstr(resp, " 101 ") != NULL) {
+                    upgraded = true;
+                    send(fd, frame, 6 + plen, 0);
+                }
+                if (upgraded && strstr(resp, "pong") != NULL) {
+                    *answered = true;
+                    break;
                 }
             }
         }
     }
     close(fd);
+    return upgraded;
+}
+
+static bool ws_answers(void)
+{
+    char token[40];
+    tonerelay_relay_token(token, sizeof(token));
+    bool good_answered = false, bad_answered = false;
+    bool good_up = ws_try(token, &good_answered);
     memset(token, 0, sizeof(token));
-    return ok;
+    bool bad_up = ws_try("00000000000000000000000000000000", &bad_answered);
+    (void)bad_up; /* a refused token may close before or after the 101; only an answer is wrong */
+    return good_up && good_answered && !bad_answered;
 }
 
 static void set_task_wdt(uint32_t seconds, bool panic)
@@ -528,6 +553,9 @@ static void broken_task(void *arg)
 #elif CONFIG_TONERELAY_OTA_BROKEN_TEST == 3
     ESP_LOGE(TAG, "OTA test: the web server's task hangs on purpose (the trial sees no answer)");
     httpd_queue_work((httpd_handle_t)tonerelay_http_handle(), hang_forever, NULL);
+    vTaskDelete(NULL);
+#elif CONFIG_TONERELAY_OTA_BROKEN_TEST == 5
+    ESP_LOGE(TAG, "OTA test: the web socket callback skips its checks on purpose (the trial sees a wrong token answered)");
     vTaskDelete(NULL);
 #else
     ESP_LOGE(TAG, "OTA test: Wi-Fi switched off on purpose (the trial sees no router)");

@@ -18,7 +18,7 @@ on:
         description: "Bench only: build with the public TEST update key instead of the release key (true; leave empty). Never for a tag."
         required: false
       broken:
-        description: "Bench only: build a version that fails 8 s after it starts, to prove the way back (1 = crash, 2 = hang; leave empty)"
+        description: "Bench only: build a version that fails 8 s after it starts, to prove the way back (1 = crash, 2 = a core hangs, 3 = web server hangs, 4 = Wi-Fi off, 5 = web socket takes any token; leave empty)"
         required: false
 
 permissions:
@@ -133,6 +133,7 @@ jobs:
             2) M="OTA test: one core hangs on purpose";;
             3) M="OTA test: the web server's task hangs on purpose";;
             4) M="OTA test: Wi-Fi switched off on purpose";;
+            5) M="OTA test: the web socket callback skips its checks on purpose";;
           esac
           strings -a "$E" | grep -q -F "$M" || { echo "The image does not contain '$M': the broken mode did not get into the build." >&2; exit 1; }
           echo "found in the image: $M"

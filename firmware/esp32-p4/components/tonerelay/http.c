@@ -532,6 +532,11 @@ static void ws_set_authed(int fd)
 
 static esp_err_t ws_post_handshake(httpd_req_t *req)
 {
+#if CONFIG_TONERELAY_OTA_BROKEN_TEST == 5
+    /* Bench only: skips the origin and token checks, like a build whose callback never ran. The update trial must see it and go back. */
+    ws_set_authed(httpd_req_to_sockfd(req));
+    return ESP_OK;
+#endif
     {
         if (!tonerelay_origin_allowed(req)) {
             httpd_resp_set_status(req, "403 Forbidden");
