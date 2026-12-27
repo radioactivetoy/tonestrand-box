@@ -144,9 +144,13 @@ int audcap_probe_json(char *out, size_t cap, const audcap_probe_t *p, bool leadi
 /* How long a new client must still wait before it may open the pedal, so its handshake does not meet a pedal that is tearing down the
  * session before it: `settle_ms` after the pedal last saw our traffic end (`last_ms`, 0 = never), at most `cap_ms`. Times are a wrapping
  * 32-bit millisecond clock. Pure so a host test checks it. */
-/* True while `now_ms` is before `until_ms` (wrap-safe). */
-bool audcap_time_before(uint32_t now_ms, uint32_t until_ms);
 uint32_t audcap_settle_wait_ms(uint32_t now_ms, uint32_t last_ms, uint32_t settle_ms, uint32_t cap_ms);
+
+/* The gate a new client passes before the Box opens the pedal for it. `busy`: the check that closes the previous session is pending or running.
+ * WAIT while it is, and for `settle_ms` after the last session traffic; GO after that; GIVE_UP when `total_ms` have passed since `started_ms`
+ * (the caller cuts the check short and goes on). Called every few ms. */
+typedef enum { AUDCAP_GATE_WAIT, AUDCAP_GATE_GO, AUDCAP_GATE_GIVE_UP } audcap_gate_t;
+audcap_gate_t audcap_gate_step(uint32_t now_ms, uint32_t started_ms, bool busy, uint32_t last_traffic_ms, uint32_t settle_ms, uint32_t total_ms);
 
 #ifdef __cplusplus
 }

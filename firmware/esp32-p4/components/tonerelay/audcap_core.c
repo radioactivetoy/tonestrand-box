@@ -427,7 +427,13 @@ uint32_t audcap_settle_wait_ms(uint32_t now_ms, uint32_t last_ms, uint32_t settl
     return wait > cap_ms ? cap_ms : wait;
 }
 
-bool audcap_time_before(uint32_t now_ms, uint32_t until_ms)
+audcap_gate_t audcap_gate_step(uint32_t now_ms, uint32_t started_ms, bool busy, uint32_t last_traffic_ms, uint32_t settle_ms, uint32_t total_ms)
 {
-    return (int32_t)(until_ms - now_ms) > 0;
+    if (now_ms - started_ms >= total_ms) {
+        return AUDCAP_GATE_GIVE_UP;
+    }
+    if (busy || audcap_settle_wait_ms(now_ms, last_traffic_ms, settle_ms, settle_ms) > 0) {
+        return AUDCAP_GATE_WAIT;
+    }
+    return AUDCAP_GATE_GO;
 }

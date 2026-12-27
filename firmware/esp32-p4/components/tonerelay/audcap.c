@@ -1523,12 +1523,11 @@ static void probe_stage(const char *name, bool ok)
 /* When the pedal last had our session traffic (a client's session ended, or a check closed channels), in ms, never 0. A new client waits
  * until SETTLE_MS after it: a handshake sent while the pedal is still tearing the old session down gets no answer (it answers again by itself
  * after about 10 s). */
-#define SETTLE_MS 2000
-#define SETTLE_CAP_MS 2500
+#define SETTLE_MS 1000 /* after the end of the check that closed the old session */
 #define YIELD_TOTAL_MS 4000 /* the most a new client is held: the app's hello read timeout is 5 s */
-#define CLIENT_WAIT_HOLD_MS 1000 /* a check does not start for this long after a client was last seen waiting or let through */
+#define TIDY_DELAY_MS 100 /* from the client leaving to the start of the check */
 static volatile uint32_t s_last_traffic_ms;
-static volatile uint32_t s_client_wait_until_ms; /* 0 = no client has waited yet */
+static volatile bool s_tidy_pending; /* a client left and its check has not finished (or been skipped) yet */
 static void mark_traffic(void)
 {
     s_last_traffic_ms = (uint32_t)(esp_timer_get_time() / 1000) | 1u;
@@ -1538,10 +1537,6 @@ static const char *s_probe_skip = ""; /* why the last run_probe refused to run (
 
 static int run_probe(bool boot, bool recover)
 {
-    if (s_client_wait_until_ms && audcap_time_before((uint32_t)(esp_timer_get_time() / 1000), s_client_wait_until_ms)) {
-        s_probe_skip = "a_client_is_waiting"; /* it would open the pedal in the middle of the client's handshake */
-        return -1;
-    }
     if (s_probe_busy || s_state == ST_RUNNING || helix_usb_claimed() || !helix_usb_present()) {
         s_probe_skip = s_probe_busy ? "another_check_running" : s_state == ST_RUNNING ? "recording" : helix_usb_claimed() ? "a_client_has_the_pedal" : "pedal_not_present";
         return -1;
@@ -1747,7 +1742,6 @@ void tonerelay_audcap_prepare_restart(void)
     }
     s_tidy_hold = true;
     tonerelay_relay_refuse_new(true); /* a client that comes back now would open a new session on the pedal just before the restart */
-    s_client_wait_until_ms = 0; /* no client is let in now: the close below must not be held off by one that waited a moment ago */
     s_rst_rtc[6] = 2;
     if (!s_rst_close) {
         s_rst_rtc[3] = tonerelay_relay_refused_count();
@@ -1820,6 +1814,11 @@ static struct {
     uint32_t last_at_s;     /* uptime of the last start */
     char last[40];          /* "ran" or "skipped: reason" */
     uint32_t last_end_s;    /* uptime when the last check finished */
+    uint32_t last_ms;       /* how long the last check took (task start to end) */
+    uint32_t max_ms;        /* the longest */
+    uint32_t client_waited; /* clients that had to wait for the pedal */
+    uint32_t client_wait_max_ms;
+    uint32_t gave_up;       /* checks cut short because a client waited too long */
 } s_tidy_st;
 
 static void tidy_task(void *arg)
@@ -1827,10 +1826,12 @@ static void tidy_task(void *arg)
     (void)arg;
     s_tidy_st.started++;
     s_tidy_st.last_at_s = (uint32_t)(esp_timer_get_time() / 1000000);
-    vTaskDelay(pdMS_TO_TICKS(500));
+    uint32_t t0 = (uint32_t)(esp_timer_get_time() / 1000);
+    vTaskDelay(pdMS_TO_TICKS(TIDY_DELAY_MS));
     if (s_tidy_hold) {
         s_tidy_st.skipped++;
         snprintf(s_tidy_st.last, sizeof(s_tidy_st.last), "skipped: restart closing");
+        s_tidy_pending = false;
         vTaskDelete(NULL);
     }
     int rc = run_probe(false, false);
@@ -1842,7 +1843,12 @@ static void tidy_task(void *arg)
         snprintf(s_tidy_st.last, sizeof(s_tidy_st.last), "skipped: %s", s_probe_skip);
     }
     s_tidy_st.last_end_s = (uint32_t)(esp_timer_get_time() / 1000000);
-    ESP_LOGI(TAG, "tidy after the session: %s", s_tidy_st.last);
+    s_tidy_st.last_ms = (uint32_t)(esp_timer_get_time() / 1000) - t0;
+    if (s_tidy_st.last_ms > s_tidy_st.max_ms) {
+        s_tidy_st.max_ms = s_tidy_st.last_ms;
+    }
+    ESP_LOGI(TAG, "tidy after the session: %s, %lu ms", s_tidy_st.last, (unsigned long)s_tidy_st.last_ms);
+    s_tidy_pending = false;
     vTaskDelete(NULL);
 }
 
@@ -1863,27 +1869,35 @@ bool tonerelay_audcap_yield(uint32_t max_ms)
         }
     }
 #endif
-    /* One loop, not one wait: the tidy (which starts 0.5 s after the client left) must not begin while a client waits, and a check that is
-     * already running must have finished. Ends when the pedal is free and settled, or after YIELD_TOTAL_MS (the app waits 5 s for the hello). */
-    int64_t t0 = esp_timer_get_time();
+    /* The check that closes the old session is allowed to finish: the pedal needs that close before a new session (after a write the new
+     * handshake got no answer when the check was cut short, or never ran). The client waits for it, then for a short settle, and at most
+     * YIELD_TOTAL_MS (the app's hello read timeout is 5 s). Only when that runs out is the check stopped. */
+    uint32_t t0 = (uint32_t)(esp_timer_get_time() / 1000);
     for (;;) {
         uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-        s_client_wait_until_ms = now + CLIENT_WAIT_HOLD_MS; /* a tidy that wakes up now sees a client and stays out */
-        if (s_probe_busy) {
-            s_probe_abort = true;
-        } else {
-            uint32_t wait = audcap_settle_wait_ms(now, s_last_traffic_ms, SETTLE_MS, SETTLE_CAP_MS);
-            if (!wait) {
-                break;
-            }
-            ESP_LOGI(TAG, "new client waits %lu ms for the pedal to settle", (unsigned long)wait);
+        audcap_gate_t g = audcap_gate_step(now, t0, s_probe_busy || s_tidy_pending, s_last_traffic_ms, SETTLE_MS, YIELD_TOTAL_MS);
+        if (g == AUDCAP_GATE_GO) {
+            break;
         }
-        if ((esp_timer_get_time() - t0) / 1000 >= (int64_t)(max_ms > YIELD_TOTAL_MS ? max_ms : YIELD_TOTAL_MS)) {
+        if (g == AUDCAP_GATE_GIVE_UP) {
+            s_probe_abort = true; /* too slow for the client: cut the check short */
+            s_tidy_st.gave_up++;
+            ESP_LOGW(TAG, "check still running after %d ms: cut short for the new client", YIELD_TOTAL_MS);
+            for (int w = 0; w < 500 && s_probe_busy; w += 10) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
             break;
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-    s_client_wait_until_ms = (uint32_t)(esp_timer_get_time() / 1000) + CLIENT_WAIT_HOLD_MS; /* the relay opens the pedal next */
+    uint32_t waited = (uint32_t)(esp_timer_get_time() / 1000) - t0;
+    if (waited > 40) {
+        ESP_LOGI(TAG, "new client waited %lu ms for the pedal", (unsigned long)waited);
+        s_tidy_st.client_waited++;
+        if (waited > s_tidy_st.client_wait_max_ms) {
+            s_tidy_st.client_wait_max_ms = waited;
+        }
+    }
     return !s_probe_busy;
 }
 
@@ -1895,8 +1909,10 @@ void tonerelay_audcap_session_ended(void)
         s_tidy_st.calls_off++;
         return;
     }
+    s_tidy_pending = true;
     if (xTaskCreate(tidy_task, "audtidy", 6144, NULL, 4, NULL) != pdPASS) {
         snprintf(s_tidy_st.last, sizeof(s_tidy_st.last), "no task (memory)");
+        s_tidy_pending = false;
     }
 }
 
@@ -2012,9 +2028,10 @@ static esp_err_t api_restart(httpd_req_t *req)
 /* Release: a short "tidy" object for support. The check's own result is in editing_probe (boot false). */
 static int tidy_json(char *out, size_t cap, bool leading_comma)
 {
-    return snprintf(out, cap, "%s\"tidy\":{\"clients_gone\":%lu,\"ran\":%lu,\"skipped\":%lu,\"last\":\"%s\",\"restart_closes\":%lu}", leading_comma ? "," : "",
+    return snprintf(out, cap, "%s\"tidy\":{\"clients_gone\":%lu,\"ran\":%lu,\"skipped\":%lu,\"last\":\"%s\",\"last_ms\":%lu,\"max_ms\":%lu,\"client_waited\":%lu,\"client_wait_max_ms\":%lu,\"gave_up\":%lu,\"restart_closes\":%lu}", leading_comma ? "," : "",
                     (unsigned long)s_tidy_st.calls, (unsigned long)s_tidy_st.ran, (unsigned long)s_tidy_st.skipped, s_tidy_st.last,
-                    (unsigned long)s_rst_st.ran);
+                    (unsigned long)s_tidy_st.last_ms, (unsigned long)s_tidy_st.max_ms, (unsigned long)s_tidy_st.client_waited,
+                    (unsigned long)s_tidy_st.client_wait_max_ms, (unsigned long)s_tidy_st.gave_up, (unsigned long)s_rst_st.ran);
 }
 #endif /* CONFIG_TONERELAY_AUDIO_TEST */
 

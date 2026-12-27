@@ -313,8 +313,25 @@ int main(void)
     assert(audcap_settle_wait_ms(5000, 3000, 2000, 3000) == 0);
     assert(audcap_settle_wait_ms(5000, 2500, 2000, 3000) == 0);
     assert(audcap_settle_wait_ms(5000, 4900, 9000, 3000) == 3000);
-    assert(audcap_time_before(100, 101) && !audcap_time_before(101, 101) && !audcap_time_before(200, 101));
-    assert(audcap_time_before(4294967290u, 10) && !audcap_time_before(10, 4294967290u)); /* wrap */
+    /* the gate, stepped every 20 ms. A client writes a slot and leaves; the check starts 100 ms later and takes `tidy_ms`; the new client arrives
+     * `gap` ms after the leave (0 = at once). It passes after the check plus the settle, or is let go after the total when the check is too long. */
+    for (int gap = 0; gap <= 3000; gap += 500) {
+        for (int tidy_ms = 1000; tidy_ms <= 5000; tidy_ms += 1000) {
+            uint32_t leave = 1000000, last_traffic = leave, now = leave + gap, started = now, passed = 0;
+            for (int guard = 0; guard < 1000 && !passed; guard++, now += 20) {
+                bool busy = now < leave + 100 + tidy_ms; /* pending, then running */
+                if (!busy && last_traffic < leave + 100 + tidy_ms) last_traffic = leave + 100 + tidy_ms; /* the check ends: traffic marked */
+                audcap_gate_t g = audcap_gate_step(now, started, busy, last_traffic, 1000, 4000);
+                if (g != AUDCAP_GATE_WAIT) passed = g == AUDCAP_GATE_GO ? 1 : 2;
+                assert(g != AUDCAP_GATE_GO || !busy);
+                if (g == AUDCAP_GATE_GO) assert(now >= last_traffic + 1000 || now == started + 0);
+                assert(now - started <= 4020);
+            }
+            assert(passed);
+            if (tidy_ms <= 2000 && gap == 0) assert(passed == 1); /* a normal check: the client is let in after it, within the total */
+            if (tidy_ms == 5000 && gap == 0) assert(passed == 2);  /* a check that cannot fit: the client is not held past the total */
+        }
+    }
     assert(audcap_settle_wait_ms(50, 4294967000u, 2000, 3000) == 1654); /* the clock wrapped */
 
 return 0;
