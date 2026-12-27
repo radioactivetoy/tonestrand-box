@@ -1520,6 +1520,16 @@ static void probe_stage(const char *name, bool ok)
 /* recover=true: when the plain handshake is not answered, tries in turn (each followed by another handshake) a resend of the handshake, a
  * SET_INTERFACE of the editing interface (it resets the endpoints' data toggles), CLEAR_FEATURE ENDPOINT_HALT on both endpoints, and the
  * closing message on all three channels. The stage that gets an answer is in `stages`. Nothing here writes to the pedal's presets. */
+/* When the pedal last had our session traffic (a client's session ended, or a check closed channels), in ms, never 0. A new client waits
+ * until SETTLE_MS after it: a handshake sent while the pedal is still tearing the old session down gets no answer (it answers again by itself
+ * after about 10 s). */
+#define SETTLE_MS 2000
+#define SETTLE_CAP_MS 2500
+static volatile uint32_t s_last_traffic_ms;
+static void mark_traffic(void)
+{
+    s_last_traffic_ms = (uint32_t)(esp_timer_get_time() / 1000) | 1u;
+}
 static volatile bool s_tidy_full = true; /* tidy?on=2: the tidy also closes the events and data channels */
 static const char *s_probe_skip = ""; /* why the last run_probe refused to run (read by the tidy status) */
 
@@ -1669,6 +1679,9 @@ static int run_probe(bool boot, bool recover)
         s_fail_aborted = s_probe_abort;
     }
 #endif
+    if (rc == 0) {
+        mark_traffic();
+    }
     s_probe_busy = false;
     s_probe_abort = false;
     return 0;
@@ -1842,18 +1855,27 @@ bool tonerelay_audcap_yield(uint32_t max_ms)
         }
     }
 #endif
-    if (!s_probe_busy) {
-        return true;
+    bool free_now = true;
+    if (s_probe_busy) {
+        s_probe_abort = true;
+        for (uint32_t w = 0; w < max_ms && s_probe_busy; w += 10) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        free_now = !s_probe_busy;
     }
-    s_probe_abort = true;
-    for (uint32_t w = 0; w < max_ms && s_probe_busy; w += 10) {
-        vTaskDelay(pdMS_TO_TICKS(10));
+    if (free_now) { /* let the pedal finish tearing down what was just closed before the client's handshake reaches it */
+        uint32_t wait = audcap_settle_wait_ms((uint32_t)(esp_timer_get_time() / 1000), s_last_traffic_ms, SETTLE_MS, SETTLE_CAP_MS);
+        if (wait) {
+            ESP_LOGI(TAG, "new client waits %lu ms for the pedal to settle", (unsigned long)wait);
+            vTaskDelay(pdMS_TO_TICKS(wait));
+        }
     }
-    return !s_probe_busy;
+    return free_now;
 }
 
 void tonerelay_audcap_session_ended(void)
 {
+    mark_traffic();
     s_tidy_st.calls++;
     if (!s_tidy) {
         s_tidy_st.calls_off++;
