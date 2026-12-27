@@ -1727,6 +1727,11 @@ static void restart_deadline_cb(void *arg)
     esp_restart(); /* the close hung: the restart still happens */
 }
 
+bool tonerelay_audcap_busy(void)
+{
+    return s_state == ST_RUNNING || s_probe_busy;
+}
+
 void tonerelay_audcap_prepare_restart(void)
 {
     int64_t t0 = esp_timer_get_time();
@@ -2471,6 +2476,8 @@ void tonerelay_audcap_register(void *handle)
 #else /* !CONFIG_TONERELAY_AUDIO */
 
 void tonerelay_audcap_register(void *handle) { (void)handle; }
+
+bool tonerelay_audcap_busy(void) { return false; }
 
 int tonerelay_audcap_probe_json(char *out, size_t cap)
 {

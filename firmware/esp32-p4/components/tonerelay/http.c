@@ -532,6 +532,11 @@ static void ws_set_authed(int fd)
 
 static esp_err_t ws_post_handshake(httpd_req_t *req)
 {
+#if CONFIG_TONERELAY_OTA_BROKEN_TEST == 5
+    /* Bench only: skips the origin and token checks, like a build whose callback never ran. The update trial must see it and go back. */
+    ws_set_authed(httpd_req_to_sockfd(req));
+    return ESP_OK;
+#endif
     {
         if (!tonerelay_origin_allowed(req)) {
             httpd_resp_set_status(req, "403 Forbidden");
@@ -604,6 +609,13 @@ static esp_err_t ws_handler(httpd_req_t *req)
     return err;
 }
 
+static httpd_handle_t s_http_srv;
+
+void *tonerelay_http_handle(void)
+{
+    return s_http_srv;
+}
+
 static void ws_on_close(httpd_handle_t hd, int fd)
 {
     for (size_t i = 0; i < sizeof(s_ws_authed) / sizeof(s_ws_authed[0]); i++) {
@@ -637,6 +649,7 @@ void tonerelay_http_start(void)
         ESP_LOGE(TAG, "httpd_start failed");
         return;
     }
+    s_http_srv = srv;
 
     const httpd_uri_t info = {
         .uri = "/api/info",
@@ -695,6 +708,7 @@ void tonerelay_http_start(void)
     tonerelay_relay_register(srv); /* before the /* wildcard so /raw and /api/relay match first */
     tonerelay_audcap_register(srv); /* nothing unless the audio test is built in */
     tonerelay_diag_register(srv);
+    tonerelay_ota_register(srv);
     httpd_register_uri_handler(srv, &any);
     httpd_register_uri_handler(srv, &any_head);
     ESP_LOGI(TAG, "HTTP on :80 (%u web files)", (unsigned)www_files_count);
