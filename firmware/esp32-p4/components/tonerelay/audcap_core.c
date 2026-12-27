@@ -426,3 +426,8 @@ uint32_t audcap_settle_wait_ms(uint32_t now_ms, uint32_t last_ms, uint32_t settl
     uint32_t wait = settle_ms - since;
     return wait > cap_ms ? cap_ms : wait;
 }
+
+bool audcap_time_before(uint32_t now_ms, uint32_t until_ms)
+{
+    return (int32_t)(until_ms - now_ms) > 0;
+}

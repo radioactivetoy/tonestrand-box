@@ -313,6 +313,8 @@ int main(void)
     assert(audcap_settle_wait_ms(5000, 3000, 2000, 3000) == 0);
     assert(audcap_settle_wait_ms(5000, 2500, 2000, 3000) == 0);
     assert(audcap_settle_wait_ms(5000, 4900, 9000, 3000) == 3000);
+    assert(audcap_time_before(100, 101) && !audcap_time_before(101, 101) && !audcap_time_before(200, 101));
+    assert(audcap_time_before(4294967290u, 10) && !audcap_time_before(10, 4294967290u)); /* wrap */
     assert(audcap_settle_wait_ms(50, 4294967000u, 2000, 3000) == 1654); /* the clock wrapped */
 
 return 0;
