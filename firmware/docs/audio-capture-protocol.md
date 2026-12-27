@@ -1,4 +1,4 @@
-# Audio capture protocol (version 1)
+# Audio capture protocol (version 1, revision 3)
 
 How a client (ToneStrand) asks the Box to record a short clip of the pedal's USB audio and fetches it over Wi-Fi. The clip is for analysis (levels, frequency response, tone matching): it is a few seconds at most, nobody listens live, and delay does not matter, but the clip must be complete. Status: in the Box firmware since 1.4.0 (`audio.revision` 2); the bench tests behind it are in `docs/dev/audio-test.md`.
 
@@ -11,7 +11,7 @@ How a client (ToneStrand) asks the Box to record a short clip of the pedal's USB
 
 ## Is it there?
 
-`GET /api/relay` (the existing endpoint) carries `"audio":{"version":1,"revision":2,"max_seconds":10,"rate":48000,"signals":["none","sweep"],"signal_max_level_db":-24,"live_fetch":true}` when the firmware can record. **A missing `audio` field means it cannot.** `revision` 2 is the first with correct samples in every fetch (live pieces and the whole clip are the same bytes, also for quiet clips); a firmware without `revision` has bugs in the sample bytes and a client should ask the person to update the Box. Every other call below answers 404 on such a firmware.
+`GET /api/relay` (the existing endpoint) carries `"audio":{"version":1,"revision":3,"max_seconds":10,"rate":48000,"signals":["none","sweep"],"signal_max_level_db":-24,"live_fetch":true,"channel_select":true,"levels_optional":true,"meter":true,"meter_block_ms":100}` (the last four are revision 3) when the firmware can record. **A missing `audio` field means it cannot.** `revision` 2 is the first with correct samples in every fetch (live pieces and the whole clip are the same bytes, also for quiet clips); a firmware without `revision` has bugs in the sample bytes and a client should ask the person to update the Box. Every other call below answers 404 on such a firmware.
 
 ## Calls
 
@@ -33,11 +33,13 @@ Answers at once, the recording runs on in the background (about `seconds` + 1 s)
 
 `id` names this recording; each start makes a new one and drops the previous clip.
 
+**Revision 3 options** (each only when the capability above lists it; an older Box ignores them and records everything): `channels=1256` keeps only the listed channels (digits 1 to 8, any order; anything else is `bad_request`). The clip then takes half the memory and the Box finishes sooner; fetching a channel or pair that was not kept answers `bad_request`. `levels=0` leaves out the Box's own measurement over the whole clip (`levels` in the status is then empty). If none of the listed channels exist on the pedal, everything is kept.
+
 ### Status: `GET /api/audio/status`
 
 ```json
 {"ok":true,"version":1,"state":"ready","id":7,"seconds":5,"rate":48000,"format":"s24le",
- "frames":240150,"pairs":["12","34","56","78"],
+ "frames":240150,"pairs":["12","34","56","78"],"channels":[1,2,3,4,5,6,7,8],
  "quality":{"audio_ms":5003,"wall_ms":5004,"missing_ms":1,"dropouts":0,"longest_dropout_us":125,"editing_session_open":true},
  "levels":[{"channel":1,"peak_db":-7.6,"rms_db":-22.2,"clipped":0}, "... eight entries ..."],
  "error":null}
@@ -51,11 +53,22 @@ Answers at once, the recording runs on in the background (about `seconds` + 1 s)
 
 ### Fetch a piece: `GET /api/audio/chunk?id=7&pair=12&offset=0&frames=2048`
 
-`pair` is `12`, `34`, `56` or `78` (stereo), or a channel number `1` to `7` for that channel alone (mono, 3 bytes a frame; the pedal's dry guitar 5 and 6 are identical, so `pair=5` halves the transfer). `offset` and `frames` count audio frames from the start of the clip; `frames` is at most the whole clip (480000), so a clip can come in **one request**: the Box sends it in 12 KB blocks as one chunked answer (no `Content-Length`; `X-Audio-Bytes` has the length). The answer is the bytes only, `application/octet-stream`: **24-bit signed little-endian samples, interleaved left, right, 3 bytes each** (6 bytes a frame, full scale is plus/minus 8388607), with these headers:
+`pair` is `12`, `34`, `56` or `78` (stereo), or a channel number `1` to `8` for that channel alone (mono, 3 bytes a frame; the pedal's dry guitar 5 and 6 are identical, so `pair=5` halves the transfer). `offset` and `frames` count audio frames from the start of the clip; `frames` is at most the whole clip (480000), so a clip can come in **one request**: the Box sends it in 12 KB blocks as one chunked answer (no `Content-Length`; `X-Audio-Bytes` has the length). The answer is the bytes only, `application/octet-stream`: **24-bit signed little-endian samples, interleaved left, right, 3 bytes each** (6 bytes a frame, full scale is plus/minus 8388607), with these headers:
 
 `X-Audio-Id`, `X-Audio-Offset`, `X-Audio-Frames` (frames in this answer, fewer than asked at the end of the clip), `X-Audio-Total`, `X-Audio-Bytes`, `X-Audio-Rate: 48000`, `X-Audio-Format: s24le`.
 
 An `offset` equal to the total answers 200 with no body and `X-Audio-Frames: 0`. The pieces can be fetched in any order and again; a failed piece is repeated with the same offset. Advice: one request at a time; the whole mono dry channel (`pair=5`, 10 s = 1.4 MB) in one request with a timeout of 30 s, or pieces of 24000 frames (1 s) with the connection kept open; no pauses needed; a failed piece is repeated with the same offset. **Live fetch** (capability `live_fetch: true`): while the state is `recording`, a piece whose frames are all captured already (`offset+frames` at most the status `frames`) is served, with the same rules; anything beyond answers 409 `not_yet` (not an error state: ask again shortly). A live piece has exactly the same samples as the same frames fetched after the recording ended (the HX Stomp's 24 bits are the top three bytes of each 4-byte slot; checked sample by sample on a real take). `X-Audio-Total` is the planned length while recording. Without the flag, fetching while `recording` answers `busy`.
+
+### Live level meter (revision 3): `POST /api/audio/meter?channels=1256`, `GET /api/audio/meter?id=7&since=0`
+
+For a meter that follows the playing, with no clip and nothing to fetch. The start answers `{"ok":true,"id":8,"block_ms":100}` (errors as for a recording: `busy`, `no_pedal`, `bad_request`). The Box measures blocks of 4800 frames (100 ms) of the chosen channels (default all) and keeps the last 32. The read answers
+
+```json
+{"ok":true,"id":8,"running":true,"block_ms":100,"seq":57,"lost":0,"channels":[1,2,5,6],
+ "blocks":[{"seq":55,"peak":[-12.3,-12.1,-30.0,-30.0],"rms":[-24.0,-23.9,-41.2,-41.0]}],"error":null}
+```
+
+`seq` is the number of the next block to come; ask again with `since` set to the last `seq` you got plus one (at most 16 blocks come at once). `lost` counts blocks that were gone from the ring when you asked (you asked less than every 3 s). Levels are dBFS (-200 for silence), peak and RMS as in the status levels. `channels` is empty until the first read after the pedal's audio has started. `running:false` with `error:null` means it ended (stopped, or nobody asked for 6 s); an `error` object has the codes of a failed recording. Every authorised request keeps the meter going: ask at least every 2 s. A meter and a recording exclude each other (`busy`); `POST /api/audio/stop` ends the meter.
 
 ### Free it: `POST /api/audio/discard?id=7`
 

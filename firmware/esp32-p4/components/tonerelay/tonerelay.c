@@ -98,8 +98,11 @@ static void console_task(void *arg)
     }
 }
 
+void tonerelay_cache_arb_report(void);
+
 void tonerelay_start(void)
 {
+    tonerelay_cache_arb_report();
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -118,13 +121,18 @@ void tonerelay_start(void)
     tonerelay_c6_sync();
     tonerelay_relay_start();
     tonerelay_http_start();
-    /* C6 2.12.13 VHCI does not answer HCI reset; NimBLE then retries every 2s
-     * and starves httpd. Wi-Fi GUI still works. Re-enable when C6 HCI works. */
+    /* Bluetooth MIDI is a switch (POST /api/ble, saved in NVS), OFF by default: while it is off no Bluetooth stack is started and the box
+     * does not advertise. Earlier note: C6 2.12.13 VHCI does not answer HCI reset; NimBLE then retries every 2s and starves httpd. */
 #if CONFIG_TONERELAY_BLE_MIDI
-    tonerelay_midi_ble_start();
+    if (tonerelay_ble_midi_enabled()) {
+        tonerelay_midi_ble_start();
+    } else {
+        ESP_LOGI(TAG, "Bluetooth MIDI is switched off (POST /api/ble turns it on)");
+    }
 #else
-    ESP_LOGW(TAG, "BLE skipped (C6 HCI unresponsive)");
+    ESP_LOGI(TAG, "Bluetooth MIDI is not built in");
 #endif
+    tonerelay_ota_start();
     xTaskCreate(console_task, "console", 4096, NULL, 1, NULL);
     ESP_LOGI(TAG, "ToneRelay P4 started");
 }

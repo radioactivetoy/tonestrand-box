@@ -16,13 +16,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Firmware tests on the PC
-        run: scripts/host-tests.sh
+        run: |
+          sudo apt-get update && sudo apt-get install -y libmbedtls-dev
+          scripts/host-tests.sh
 
   firmware:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      IDF_VERSION: v5.5.3
+      IDF_VERSION: v5.5.7
     steps:
       - uses: actions/checkout@v4
 

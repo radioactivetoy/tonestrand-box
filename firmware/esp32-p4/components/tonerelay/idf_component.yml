@@ -1,5 +1,6 @@
 dependencies:
   espressif/esp_hosted: "2.12.13"
+  espressif/usb: "1.7.0"
   espressif/esp_wifi_remote: "1.6.5"
   espressif/mdns: "1.16.1"
   joltwallet/littlefs: "1.23.4"
