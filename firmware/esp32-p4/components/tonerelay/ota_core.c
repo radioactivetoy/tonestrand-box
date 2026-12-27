@@ -164,3 +164,16 @@ bool ota_startup_fault(const char *failed_version, const char *running_version, 
     }
     return strstr(note, failed_version) == NULL;
 }
+
+void ota_note_copy(char *dst, size_t cap, const char *src)
+{
+    if (!dst || cap == 0) {
+        return;
+    }
+    size_t i = 0;
+    for (; src && src[i] && i + 1 < cap; i++) {
+        unsigned char ch = (unsigned char)src[i];
+        dst[i] = (ch == '"' || ch == '\\' || ch < 0x20) ? '_' : (char)ch;
+    }
+    dst[i] = 0;
+}

@@ -72,6 +72,9 @@ bool ota_healthy(bool http_ok, bool sta_was_up, bool sta_up);
 /* Did the version that the bootloader marked bad (failed_version) die at its very first start, before any of our code ran? Yes when: it is not the
  * running version, the trial note holds no trace of it (a version that really failed wrote "started" or its own verdict), and the last reset was
  * a fault (panic, watchdog, brown-out), not a power-on or a request. */
+/* Copies a note into dst (cap bytes, always ended), turning every character that cannot go into a JSON string into '_'. src may be dst. */
+void ota_note_copy(char *dst, size_t cap, const char *src);
+
 bool ota_startup_fault(const char *failed_version, const char *running_version, const char *note, bool reset_was_fault);
 
 #ifdef __cplusplus

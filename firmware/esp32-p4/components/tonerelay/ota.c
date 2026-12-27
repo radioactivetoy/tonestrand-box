@@ -158,6 +158,9 @@ static void save_trial_note(const char *note)
         nvs_commit(h);
         nvs_close(h);
     }
+    /* GET /api/update reads the copy in memory: keep it in step, or a note written after the start (confirmed, went back) only shows after the
+     * next restart (it once stayed empty after a good update). */
+    ota_note_copy(s_last_trial, sizeof(s_last_trial), note);
 }
 
 static void load_trial_note(void)
@@ -171,11 +174,7 @@ static void load_trial_note(void)
         }
         nvs_close(h);
     }
-    for (char *c = s_last_trial; *c; c++) { /* it goes into a JSON string */
-        if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) {
-            *c = '_';
-        }
-    }
+    ota_note_copy(s_last_trial, sizeof(s_last_trial), s_last_trial);
 }
 
 /* A start-up fault. The chip sometimes panics about 50 ms after a start, before any of our code runs (esp-idf issue 19369), and then restarts

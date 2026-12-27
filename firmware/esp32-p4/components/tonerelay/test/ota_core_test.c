@@ -80,6 +80,16 @@ int main(void)
     assert(!ota_startup_fault("1.5.1", "1.5.0", "", false)); /* a power cut or a request is not a fault */
     assert(!ota_startup_fault("1.5.0", "1.5.0", "", true));  /* the running version is not the failed one */
     assert(!ota_startup_fault("", "1.5.0", "", true));
+    {
+        char n[12];
+        ota_note_copy(n, sizeof(n), "ab\"c\\d\n");
+        assert(strcmp(n, "ab_c_d_") == 0);
+        ota_note_copy(n, sizeof(n), "0123456789abcdef"); /* cut, still ended */
+        assert(strlen(n) == 11);
+        char m[8] = "x\"y";
+        ota_note_copy(m, sizeof(m), m); /* in place */
+        assert(strcmp(m, "x_y") == 0);
+    }
     puts("ota_core: ok");
     return 0;
 }
