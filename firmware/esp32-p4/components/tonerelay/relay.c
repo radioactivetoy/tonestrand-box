@@ -766,6 +766,11 @@ void tonerelay_relay_pair_press(void)
 static esp_err_t pair_api(httpd_req_t *req)
 {
     char out[160];
+    /* Like the other commands: a web page from elsewhere must not be able to open the window (it cannot read the answer, but it could keep the
+     * window busy so that nobody else can pair). */
+    if (!tonerelay_origin_allowed(req)) {
+        return json_reply(req, "403 Forbidden", "{\"ok\":false,\"error\":\"origin_not_allowed\"}");
+    }
     if (req->method == HTTP_POST) {
         int64_t now = now_ms();
         if (s_pair_until_ms != 0 && now < s_pair_until_ms) {
