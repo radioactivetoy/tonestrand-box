@@ -111,7 +111,6 @@ void tonerelay_start(void)
     ESP_ERROR_CHECK(err);
 
     helix_usb_start();
-    tonerelay_usb_midi_start();
     tonerelay_catalog_start();
     /* Hosted SDIO is prio 23. Give the USB host task time to debounce/enumerate
      * the already-plugged Helix before C6 traffic starts. */
@@ -125,6 +124,8 @@ void tonerelay_start(void)
      * does not advertise. Earlier note: C6 2.12.13 VHCI does not answer HCI reset; NimBLE then retries every 2s and starves httpd. */
 #if CONFIG_TONERELAY_BLE_MIDI
     if (tonerelay_ble_midi_enabled()) {
+        /* The USB side of Bluetooth MIDI (a third USB client that claims the pedal's MIDI interface) only runs while the switch is on. */
+        tonerelay_usb_midi_start();
         tonerelay_midi_ble_start();
     } else {
         ESP_LOGI(TAG, "Bluetooth MIDI is switched off (POST /api/ble turns it on)");
