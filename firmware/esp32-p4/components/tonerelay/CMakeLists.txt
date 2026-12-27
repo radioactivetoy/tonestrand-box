@@ -56,6 +56,7 @@ idf_component_register(
         "diag.c"
         "diag_core.c"
         "tonerelay.c"
+        "cache_arb.c"
         "c6_ota.c"
         "catalog.c"
         "www_embed.c"
