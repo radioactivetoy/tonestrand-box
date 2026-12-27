@@ -686,6 +686,12 @@ static void ble_restart_task(void *arg)
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(800)); /* the reply goes out first */
     ESP_LOGW(TAG, "restarting to apply the Bluetooth MIDI setting (no pedal session is open)");
+#if CONFIG_TONERELAY_AUDIO
+    /* Like every other restart the Box starts itself (updates, the reset button, a failed trial): a check that closes the pedal's session
+     * may have started right after the client left (the app disconnects, then switches Bluetooth), and a restart in the middle of it
+     * leaves the pedal's editing channel half open. */
+    tonerelay_audcap_prepare_restart();
+#endif
     esp_restart();
 }
 

@@ -2,6 +2,11 @@
 
 Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helrig-box) (see [PROVENANCE.md](PROVENANCE.md)). Dates are 2026.
 
+## Unreleased
+
+- Fix: switching Bluetooth MIDI on or off (the restart the Box starts itself) now closes the pedal's session first, like every other restart (update, reset button, failed trial). Before, the app could disconnect and switch Bluetooth within 0.1 s, so the restart could land in the middle of the check that closes the previous session. Not tested on a Box.
+- The Bluetooth MIDI parser's host test (`test/blemidi_test.c`) now runs in `scripts/host-tests.sh`, so CI runs it; it was never wired in.
+
 ## 1.5.0 (27 Dec 2026): updates over Wi-Fi
 
 **The first move to 1.5.0 needs the USB cable.** The Box gets a new flash layout (two app slots) and a new bootloader, so a Box on 1.4.x is installed once with the web installer or `scripts/flash.sh` (its Wi-Fi, token and pairings stay; its catalog is erased). From 1.5.0 on, ToneStrand's "Update the Box" window sends later releases over Wi-Fi.
