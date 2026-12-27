@@ -22,6 +22,8 @@
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
+#include <errno.h>
+#include "lwip/sockets.h"
 #include "esp_wifi.h"
 #include "nvs.h"
 #include "esp_timer.h"
@@ -45,6 +47,7 @@ extern const char ota_pubkey_pem_start[] asm("_binary_ota_pubkey_pem_start");
 extern const char ota_pubkey_pem_end[] asm("_binary_ota_pubkey_pem_end");
 
 bool tonerelay_relay_token_ok(httpd_req_t *req);
+void tonerelay_relay_token(char *out, size_t cap);
 bool tonerelay_origin_allowed(httpd_req_t *req);
 
 static atomic_bool s_busy;
@@ -404,6 +407,50 @@ static bool http_answers(void)
     return s_probe_ran;
 }
 
+/* The app talks to the Box over the web socket at /ws (and /raw), so "the web server answers a queued job" is not enough: a version whose web socket
+ * upgrade is broken would still look healthy. Here the Box connects to itself on the loopback address, asks for the upgrade with its own token and
+ * expects "101 Switching Protocols" and a socket that stays open (a refused token closes it). It touches neither the pedal nor the relay. */
+static bool ws_answers(void)
+{
+    char token[40];
+    tonerelay_relay_token(token, sizeof(token));
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return false;
+    }
+    struct timeval tv = {.tv_sec = 2, .tv_usec = 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(80)};
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bool ok = false;
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0) {
+        char req[256];
+        int n = snprintf(req, sizeof(req),
+                         "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+                         "Authorization: Bearer %s\r\n\r\n",
+                         token);
+        char resp[160] = "";
+        if (send(fd, req, n, 0) == n) {
+            int r = recv(fd, resp, sizeof(resp) - 1, 0);
+            if (r > 0) {
+                resp[r] = 0;
+                if (strstr(resp, " 101 ") != NULL) {
+                    /* still open after the token check? A refusal closes the socket right after the answer. */
+                    vTaskDelay(pdMS_TO_TICKS(300));
+                    char c;
+                    int k = recv(fd, &c, 1, MSG_DONTWAIT);
+                    ok = !(k == 0 || (k < 0 && errno != EWOULDBLOCK && errno != EAGAIN));
+                }
+            }
+        }
+    }
+    close(fd);
+    memset(token, 0, sizeof(token));
+    return ok;
+}
+
 static void set_task_wdt(uint32_t seconds, bool panic)
 {
     const esp_task_wdt_config_t c = {.timeout_ms = seconds * 1000, .idle_core_mask = (1u << portNUM_PROCESSORS) - 1, .trigger_panic = panic};
@@ -424,13 +471,14 @@ static void trial_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(TRIAL_POLL_MS));
         uint32_t secs = (uint32_t)((esp_timer_get_time() - t0) / 1000000);
         bool http_ok = http_answers();
+        bool ws_ok = http_ok && ws_answers();
         bool sta_up = tonerelay_wifi_sta_up();
-        bool healthy = ota_healthy(http_ok, sta_was_up, sta_up);
+        bool healthy = ota_healthy(ws_ok, sta_was_up, sta_up);
         if (!healthy) {
-            snprintf(why, sizeof(why), "%s: %s%s%s at %us", tonerelay_ota_version(), http_ok ? "" : "web server not answering",
-                     (!http_ok && sta_was_up && !sta_up) ? ", " : "", (sta_was_up && !sta_up) ? "router not joined" : "", (unsigned)secs);
+            snprintf(why, sizeof(why), "%s: %s%s%s at %us", tonerelay_ota_version(), ws_ok ? "" : http_ok ? "web socket not answering" : "web server not answering",
+                     (!ws_ok && sta_was_up && !sta_up) ? ", " : "", (sta_was_up && !sta_up) ? "router not joined" : "", (unsigned)secs);
             ESP_LOGW(TAG, "trial at %u s: not healthy (web server %s, router joined %s, was joined before the update: %s)", (unsigned)secs,
-                     http_ok ? "ok" : "NOT answering", sta_up ? "yes" : "no", sta_was_up ? "yes" : "no");
+                     ws_ok ? "ok" : http_ok ? "web socket NOT answering" : "NOT answering", sta_up ? "yes" : "no", sta_was_up ? "yes" : "no");
         }
         ota_trial_verdict_t v = ota_trial_step(&trial, healthy, secs);
         if (v == OTA_TRIAL_CONFIRM) {

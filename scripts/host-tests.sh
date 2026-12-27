@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The firmware's plain-C parts, built and run on the PC (no ESP-IDF needed). CI runs this before it builds the firmware.
 set -euo pipefail
+python3 "$(dirname "$0")/check-ws-handshake.py"
 cd "$(dirname "$0")/../firmware/esp32-p4/components/tonerelay/test"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

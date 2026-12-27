@@ -504,9 +504,35 @@ static esp_err_t ws_send_text(httpd_req_t *req, const char *text)
     return ESP_OK;
 }
 
-static esp_err_t ws_handler(httpd_req_t *req)
+/* Runs once, right after the upgrade (ESP-IDF 5.5.5+ no longer calls the handler for the handshake request). Needs
+ * CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=y; without it nothing would check origin or token here. */
+static int s_ws_authed[10];
+
+static bool ws_is_authed(int fd)
 {
-    if (req->method == HTTP_GET) {
+    for (size_t i = 0; i < sizeof(s_ws_authed) / sizeof(s_ws_authed[0]); i++) {
+        if (s_ws_authed[i] == fd) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void ws_set_authed(int fd)
+{
+    size_t n = sizeof(s_ws_authed) / sizeof(s_ws_authed[0]);
+    for (size_t i = 0; i < n; i++) {
+        if (s_ws_authed[i] == 0 || s_ws_authed[i] == fd) {
+            s_ws_authed[i] = fd;
+            return;
+        }
+    }
+    s_ws_authed[0] = fd;
+}
+
+static esp_err_t ws_post_handshake(httpd_req_t *req)
+{
+    {
         if (!tonerelay_origin_allowed(req)) {
             httpd_resp_set_status(req, "403 Forbidden");
             httpd_resp_set_type(req, "application/json");
@@ -519,7 +545,18 @@ static esp_err_t ws_handler(httpd_req_t *req)
             ESP_LOGW(TAG, "/ws refused: no token");
             return ESP_FAIL;
         }
+        ws_set_authed(httpd_req_to_sockfd(req));
         return ESP_OK;
+    }
+}
+
+static esp_err_t ws_handler(httpd_req_t *req)
+{
+    if (req->method == HTTP_GET) {
+        return ESP_OK; /* handshake: checked in ws_post_handshake */
+    }
+    if (!ws_is_authed(httpd_req_to_sockfd(req))) {
+        return ESP_FAIL; /* belt and braces: never run a command from a socket that did not pass the checks */
     }
     httpd_ws_frame_t frame = {0};
     esp_err_t err = httpd_ws_recv_frame(req, &frame, 0);
@@ -574,6 +611,16 @@ void *tonerelay_http_handle(void)
     return s_http_srv;
 }
 
+static void ws_on_close(httpd_handle_t hd, int fd)
+{
+    for (size_t i = 0; i < sizeof(s_ws_authed) / sizeof(s_ws_authed[0]); i++) {
+        if (s_ws_authed[i] == fd) {
+            s_ws_authed[i] = 0;
+        }
+    }
+    tonerelay_relay_on_close(hd, fd);
+}
+
 void tonerelay_http_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -591,7 +638,7 @@ void tonerelay_http_start(void)
     cfg.send_wait_timeout = 60;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.server_port = 80;
-    cfg.close_fn = tonerelay_relay_on_close;
+    cfg.close_fn = ws_on_close;
     httpd_handle_t srv = NULL;
     if (httpd_start(&srv, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "httpd_start failed");
@@ -634,6 +681,7 @@ void tonerelay_http_start(void)
         .method = HTTP_GET,
         .handler = ws_handler,
         .is_websocket = true,
+        .ws_post_handshake_cb = ws_post_handshake,
     };
     const httpd_uri_t any = {
         .uri = "/*",

@@ -4,7 +4,7 @@ For development, build locally (this page); releases are built by GitHub Actions
 
 ## What you need
 
-- **ESP-IDF v5.5.3** ([Espressif's install guide](https://docs.espressif.com/projects/esp-idf/en/v5.5.3/esp32p4/get-started/)), with its `export.sh` sourced in the shell you build from.
+- **ESP-IDF v5.5.7** ([Espressif's install guide](https://docs.espressif.com/projects/esp-idf/en/v5.5.7/esp32p4/get-started/)), with its `export.sh` sourced in the shell you build from.
 - **Rust** through `rustup`. `firmware/esp32-p4/rust-toolchain.toml` pins the stable release `1.100.0` with `rust-src`; `rustup` installs it on the first build. std for the ESP32-P4 is built from source (`build-std`), which needs `RUSTC_BOOTSTRAP=1` on a stable compiler: `scripts/build.sh` sets it; set it yourself if you run `cargo build` directly.
 - **`ldproxy`** and **`espflash`**: `cargo install ldproxy espflash`.
 - **`git`**, **Python 3**, and **libclang** (`export LIBCLANG_PATH=...`).
@@ -12,7 +12,7 @@ For development, build locally (this page); releases are built by GitHub Actions
 ## Windows (WSL2, how we build it)
 
 1. Install WSL2 with Ubuntu, then inside Ubuntu: `sudo apt install git wget flex bison gperf python3 python3-venv cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0 clang libclang-dev`.
-2. Install ESP-IDF 5.5.3: `git clone -b v5.5.3 --recursive https://github.com/espressif/esp-idf.git ~/esp/esp-idf-v5.5.3 && ~/esp/esp-idf-v5.5.3/install.sh esp32p4,esp32c6`.
+2. Install ESP-IDF 5.5.7: `git clone -b v5.5.7 --recursive https://github.com/espressif/esp-idf.git ~/esp/esp-idf-v5.5.7 && ~/esp/esp-idf-v5.5.7/install.sh esp32p4,esp32c6`.
 3. Install Rust: `curl https://sh.rustup.rs -sSf | sh`, then `cargo install ldproxy`.
 4. Keep the repository **inside the Linux filesystem** (`~/box`), not under `/mnt/c`: the build is much slower and file modes break on the Windows drive.
 5. Build as below. The cold build took about 60 s with downloads cached.
@@ -27,7 +27,7 @@ Same steps with your package manager. On macOS with the command line tools: `exp
 ```bash
 git clone https://github.com/radioactivetoy/tonestrand-box.git
 cd tonestrand-box
-. ~/esp/esp-idf-v5.5.3/export.sh
+. ~/esp/esp-idf-v5.5.7/export.sh
 export LIBCLANG_PATH=$(ls -d /usr/lib/llvm-*/lib | tail -1)   # Linux/WSL
 scripts/build.sh                                              # or: scripts/build.sh --release
 ```

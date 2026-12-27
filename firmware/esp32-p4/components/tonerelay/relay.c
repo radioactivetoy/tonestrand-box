@@ -395,10 +395,13 @@ bool tonerelay_origin_allowed(httpd_req_t *req)
     return authority && strcasecmp(authority + 3, host) == 0;
 }
 
-static esp_err_t raw_handler(httpd_req_t *req)
+/* Runs once, right after the upgrade. ESP-IDF 5.5.5 and later no longer call the URI handler for the handshake request itself, so
+ * everything that used to sit in the handler's HTTP_GET branch (origin, token, the checks, hello, attaching the relay) lives here. A
+ * refusal is still an error frame on the upgraded socket, then a closed socket. Needs CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=y. */
+static esp_err_t raw_post_handshake(httpd_req_t *req)
 {
     int fd = httpd_req_to_sockfd(req);
-    if (req->method == HTTP_GET) {
+    {
         crumb(1);
         if (!tonerelay_origin_allowed(req)) {
             return refuse(req, "origin_not_allowed");
@@ -474,6 +477,14 @@ static esp_err_t raw_handler(httpd_req_t *req)
         crumb(4);
         ESP_LOGI(TAG, "client attached, pid=%04x", pid);
         return ESP_OK;
+    }
+}
+
+static esp_err_t raw_handler(httpd_req_t *req)
+{
+    int fd = httpd_req_to_sockfd(req);
+    if (req->method == HTTP_GET) {
+        return ESP_OK; /* handshake: handled in raw_post_handshake (IDF 5.5.5+ does not call this for it; older ones did) */
     }
 
     if (fd != s_fd) {
@@ -805,7 +816,7 @@ static esp_err_t pair_api(httpd_req_t *req)
 void tonerelay_relay_register(httpd_handle_t srv)
 {
     const httpd_uri_t raw = {.uri = "/raw", .method = HTTP_GET, .handler = raw_handler, .is_websocket = true,
-                             .handle_ws_control_frames = true};
+                             .handle_ws_control_frames = true, .ws_post_handshake_cb = raw_post_handshake};
     const httpd_uri_t api_get = {.uri = "/api/relay", .method = HTTP_GET, .handler = relay_api};
     const httpd_uri_t api_post = {.uri = "/api/relay", .method = HTTP_POST, .handler = relay_api};
     httpd_register_uri_handler(srv, &raw);
