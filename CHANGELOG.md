@@ -4,6 +4,7 @@ Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helr
 
 ## Unreleased
 
+- USB host library: `espressif/usb` 1.7.0 replaces the copy bundled with ESP-IDF (`idf_component.yml`). One test run on one Box: 3.8 dropouts per 10 s take on average against 10.5 before (0 to 19 within a build, so probably noise), 0 Wi-Fi or USB drops, pedal answering afterwards.
 - Build with ESP-IDF v5.5.7 instead of v5.5.3 (CI, `.cargo/config.toml`, docs). One test run on one Box: ten 10 s takes, 0 Wi-Fi or USB drops, pedal answering afterwards; minimum internal heap 127 KB against 143 KB with 5.5.3 in that run (not explained yet). A bootloader built with 5.5.7 is only used after a cable flash of the bootloader; an app-only update keeps the old one.
 - Audio revision 3 (`/api/relay` says `"revision":3`; revision 2 clients keep working unchanged):
   - **Faster listening.** `POST /api/audio/record` takes `channels=1256` (keep only those channels: half the memory and a shorter ready time) and `levels=0` (skip the Box's own level measurement over the whole clip, which ToneStrand never uses). Without them a recording behaves exactly as before. `/api/audio/status` lists the kept `channels` and the `pairs` that can be fetched; a channel that was not kept answers `bad_request` on fetch. `pair=8` (channel 8 alone) is allowed now.
