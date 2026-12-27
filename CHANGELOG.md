@@ -2,6 +2,15 @@
 
 Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helrig-box) (see [PROVENANCE.md](PROVENANCE.md)). Dates are 2026.
 
+## Unreleased
+
+- The pedal's USB MIDI client (a third USB client that claims the pedal's MIDI interface and keeps two tasks running) now starts only while Bluetooth MIDI is switched on; before it ran at every start although Bluetooth is off by default.
+- The web server gives up on a send to a stalled client after 10 s (was 60 s): one phone that stops reading no longer holds every other request, and with it the pedal's editing session (the relay drops a client after 6 s of silence).
+- `/api/pair` refuses a request from a web page of another site (it could keep the pairing window busy).
+- `/raw` answers a WebSocket Close and ends the session at once, so the pedal is released then and not after the client's TCP connection dies or 6 s of silence.
+- Setting the box's own network (`wifi_ap_password`, `wifi_forget`, direct mode) reports a radio error instead of restarting the box.
+- Not run on a Box.
+
 ## 1.5.0 (27 Dec 2026): updates over Wi-Fi
 
 **The first move to 1.5.0 needs the USB cable.** The Box gets a new flash layout (two app slots) and a new bootloader, so a Box on 1.4.x is installed once with the web installer or `scripts/flash.sh` (its Wi-Fi, token and pairings stay; its catalog is erased). From 1.5.0 on, ToneStrand's "Update the Box" window sends later releases over Wi-Fi.

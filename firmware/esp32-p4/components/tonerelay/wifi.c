@@ -244,7 +244,9 @@ static void start_mdns(void)
     ESP_LOGI(TAG, "mDNS %s.local (%s)", profile->hostname, instance);
 }
 
-static void start_ap(void)
+/* Raises the box's own network. A radio error is reported, not fatal: this runs from request handlers and timers, and on a box whose Wi-Fi
+ * chip is on another processor an error is possible; aborting would restart the box (and send a new version on trial back to the old one). */
+static bool start_ap(void)
 {
     wifi_config_t ap = {0};
     char ap_ssid[33];
@@ -266,9 +268,16 @@ static void start_ap(void)
         ESP_LOGI(TAG, "SoftAP %s open at 192.168.4.1", ap_ssid);
     }
     memset(ap_pass, 0, sizeof(ap_pass));
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
+    if (err == ESP_OK) {
+        err = esp_wifi_set_config(WIFI_IF_AP, &ap);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "own network could not be set up: %s", esp_err_to_name(err));
+        return false;
+    }
     s_ap_on = true;
+    return true;
 }
 
 static void ap_timer_cb(void *arg)
@@ -613,7 +622,7 @@ void tonerelay_wifi_start(void)
         s_ap_on = false;
         ap_schedule(AP_BACK_DELAY_US);
     } else {
-        start_ap();
+        ESP_ERROR_CHECK(start_ap() ? ESP_OK : ESP_FAIL); /* at start-up a box without its network has nothing to offer: restart as before */
     }
     ESP_ERROR_CHECK(esp_wifi_start());
     /* The default (modem sleep) puts the radio to sleep between beacons: replies after an idle gap come late, and group
@@ -746,7 +755,9 @@ int tonerelay_wifi_ap_password(const char *pass)
         return -2;
     }
     s_ap_secured = true;
-    start_ap();
+    if (!start_ap()) {
+        return -3; /* the password is saved and applies at the next start */
+    }
     ESP_LOGI(TAG, "SoftAP password set; clients must reconnect");
     return 0;
 }
