@@ -28,3 +28,7 @@ Answer 200 `{"ok":true,"restarting":true}` after the image was received, checked
 | 500 | `no_slot` / `begin_failed` / `write_failed` / `switch_failed` | flash problem; the running version is untouched |
 
 If the connection breaks while the body is sent, nothing is changed. After a 200 the client should wait for the Box to go quiet and come back, read `fw` from `GET /api/relay`, and wait: a version that is not healthy within about 2 minutes of starting is replaced by the old one. (ToneStrand watches for one minute, then reports; `GET /api/update` shows `state` `pending` until the version has confirmed itself.)
+
+## Start-up fault after an update
+
+The chip sometimes panics about 50 ms after a start, before any firmware code runs (esp-idf issue 19369). On the first start of a new image the bootloader then goes back to the old version. The old version recognises this (the slot marked bad has no "started" note and the last reset was a fault) and `GET /api/update` says so: `"startup_fault":true`, and `last_trial` reads `<version>: restarted by itself before the new software started (reset <n>)`. A version that really fails after it started has its own note ("started, on trial", or "went back, ...: <reason>") and `startup_fault` stays false. A client may offer to send the same update again; it should stop after two in a row.

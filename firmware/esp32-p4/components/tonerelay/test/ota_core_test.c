@@ -72,6 +72,14 @@ int main(void)
     assert(ota_trial_step(&t, true, 100) == OTA_TRIAL_WAIT && ota_trial_step(&t, true, 105) == OTA_TRIAL_WAIT && ota_trial_step(&t, true, 110) == OTA_TRIAL_CONFIRM);
     assert(ota_healthy(true, true, true) && ota_healthy(true, false, false) && !ota_healthy(true, true, false) && !ota_healthy(false, false, true));
 
+    /* a start-up fault: the failed version left no trace and the reset was a fault */
+    assert(ota_startup_fault("1.5.1", "1.5.0", "", true));
+    assert(ota_startup_fault("1.5.1", "1.5.0", "1.5.0: confirmed after 57s", true)); /* an older note about another version */
+    assert(!ota_startup_fault("1.5.1", "1.5.0", "1.5.1: started, on trial", true));  /* it started, so it really failed */
+    assert(!ota_startup_fault("1.5.1", "1.5.0", "went back, 1.5.1: web socket not answering at 120s", true));
+    assert(!ota_startup_fault("1.5.1", "1.5.0", "", false)); /* a power cut or a request is not a fault */
+    assert(!ota_startup_fault("1.5.0", "1.5.0", "", true));  /* the running version is not the failed one */
+    assert(!ota_startup_fault("", "1.5.0", "", true));
     puts("ota_core: ok");
     return 0;
 }

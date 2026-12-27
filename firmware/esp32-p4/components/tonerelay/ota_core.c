@@ -153,3 +153,14 @@ bool ota_hex_decode(const char *hex, uint8_t *out, size_t n)
     }
     return true;
 }
+
+bool ota_startup_fault(const char *failed_version, const char *running_version, const char *note, bool reset_was_fault)
+{
+    if (!failed_version || !failed_version[0] || !running_version || !note || !reset_was_fault) {
+        return false;
+    }
+    if (strcmp(failed_version, running_version) == 0) {
+        return false;
+    }
+    return strstr(note, failed_version) == NULL;
+}

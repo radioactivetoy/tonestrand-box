@@ -148,7 +148,7 @@ static bool take_sta_state(void)
 
 /* Why the last trial ended, kept in the settings area so the version that runs afterwards (also the old one after a rollback) can report it in
  * GET /api/update (`last_trial`). The firmware has no log to read on the Box, so this is the evidence. */
-static char s_last_trial[72];
+static char s_last_trial[112];
 
 static void save_trial_note(const char *note)
 {
@@ -176,6 +176,38 @@ static void load_trial_note(void)
             *c = '_';
         }
     }
+}
+
+/* A start-up fault. The chip sometimes panics about 50 ms after a start, before any of our code runs (esp-idf issue 19369), and then restarts
+ * by itself. On the first start of a new image the bootloader counts that as a failed version and goes back to the old one. The old version
+ * recognises it here: the slot the bootloader marked bad holds a version whose trial never wrote its "started" note, and the last reset was a
+ * fault. It saves a note so ToneStrand can say plainly what happened and offer to send the update again. A version that is really broken
+ * crashes or hangs AFTER it started, so it has a note of its own and is not mistaken for this. */
+static void note_startup_fault(void)
+{
+    const esp_partition_t *bad = esp_ota_get_last_invalid_partition();
+    esp_app_desc_t d;
+    if (!bad || esp_ota_get_partition_description(bad, &d) != ESP_OK || d.version[0] == 0) {
+        return;
+    }
+    char v[sizeof(d.version) + 1];
+    memcpy(v, d.version, sizeof(d.version));
+    v[sizeof(d.version)] = 0;
+    for (char *c = v; *c; c++) {
+        if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20 || (unsigned char)*c > 0x7e) {
+            *c = '_';
+        }
+    }
+    esp_reset_reason_t r = esp_reset_reason();
+    bool fault = r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT || r == ESP_RST_BROWNOUT;
+    if (!ota_startup_fault(v, tonerelay_ota_version(), s_last_trial, fault)) {
+        return;
+    }
+    char note[112];
+    snprintf(note, sizeof(note), "%s: restarted by itself before the new software started (reset %d)", v, (int)r);
+    save_trial_note(note);
+    snprintf(s_last_trial, sizeof(s_last_trial), "%s", note);
+    ESP_LOGW(TAG, "%s went back at its first start (reset reason %d, before its own code ran)", v, (int)r);
 }
 
 static esp_err_t update_post(httpd_req_t *req)
@@ -317,6 +349,7 @@ static esp_err_t update_post(httpd_req_t *req)
         goto done;
     }
     save_sta_state(tonerelay_wifi_sta_up()); /* the new version is judged against this: it must join the router if this one had */
+    save_trial_note(""); /* so that a later note belongs to this update (see the start-up fault check in tonerelay_ota_start) */
     s_restarting = true;
     ret = reply(req, "200 OK", "{\"ok\":true,\"restarting\":true}");
     xTaskCreate(restart_task, "ota_restart", 4096, NULL, 5, NULL);
@@ -359,13 +392,14 @@ static esp_err_t update_get(httpd_req_t *req)
             failed[i] = (c < 0x20 || c > 0x7e || c == '"' || c == '\\') ? '_' : c;
         }
     }
-    char b[560];
+    char b[640];
     snprintf(b, sizeof(b),
              "{\"ok\":true,\"version\":1,\"fw\":\"%s\",\"slot\":\"%s\",\"state\":\"%s\",\"pending\":%s,\"max_bytes\":%u,\"can_update\":%s,\"signed\":true,"
-             "\"last_trial\":\"%s\",\"last_failed_version\":\"%s\"}",
+             "\"last_trial\":\"%s\",\"last_failed_version\":\"%s\",\"startup_fault\":%s}",
              tonerelay_ota_version(), run ? run->label : "", state, st == ESP_OTA_IMG_PENDING_VERIFY ? "true" : "false",
              next ? (unsigned)next->size : 0u,
-             (!s_restarting && !tonerelay_relay_client_active() && !tonerelay_audcap_busy() && next) ? "true" : "false", s_last_trial, failed);
+             (!s_restarting && !tonerelay_relay_client_active() && !tonerelay_audcap_busy() && next) ? "true" : "false", s_last_trial, failed,
+             strstr(s_last_trial, "before the new software started") ? "true" : "false");
     return reply(req, "200 OK", b);
 }
 
@@ -569,6 +603,7 @@ void tonerelay_ota_start(void)
 {
     bool sta_was_up = take_sta_state(); /* always erased, so an old note never judges a later version */
     load_trial_note();
+    note_startup_fault();
 #if CONFIG_TONERELAY_OTA_BROKEN_TEST
     ESP_LOGE(TAG, "THIS BUILD IS BROKEN ON PURPOSE (mode %d): it must not stay installed", CONFIG_TONERELAY_OTA_BROKEN_TEST);
     xTaskCreate(broken_task, "ota_broken", 3072, NULL, configMAX_PRIORITIES - 1, NULL);
@@ -579,6 +614,10 @@ void tonerelay_ota_start(void)
         ESP_LOGW(TAG, "%s started as NEW: the bootloader has no rollback (flash with the release's bootloader.bin)", tonerelay_ota_version());
     }
     if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
+        /* Proof that our code got this far: a version that went back WITHOUT this note died before it (see note_startup_fault). */
+        char started[72];
+        snprintf(started, sizeof(started), "%s: started, on trial", tonerelay_ota_version());
+        save_trial_note(started);
         ESP_LOGW(TAG, "%s is a new version on trial: it confirms itself after %d s if it stays healthy, or the Box goes back to the old one",
                  tonerelay_ota_version(), OTA_CONFIRM_AFTER_S);
         xTaskCreate(trial_task, "ota_trial", 4096, sta_was_up ? (void *)1 : NULL, 3, NULL);
