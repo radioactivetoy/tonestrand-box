@@ -179,8 +179,8 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" out/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" out/* $PRE --title "ToneStrand Box $BOX_VERSION" \
-              --notes "Built by GitHub Actions from this tag. Install: https://radioactivetoy.github.io/tonestrand-box/ or flash hxbridge-p4 with espflash (see docs/flashing.md). What changed: CHANGELOG.md. What is tested: docs/status.md."
+            scripts/release-notes.sh "$BOX_VERSION" > "$RUNNER_TEMP/notes.md"
+            gh release create "$GITHUB_REF_NAME" out/* $PRE --title "ToneStrand Box $BOX_VERSION" --notes-file "$RUNNER_TEMP/notes.md"
           fi
           # A release made with the workflow's own token does not start other workflows, so ask for the page to be redeployed.
           gh workflow run pages.yml
