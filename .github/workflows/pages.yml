@@ -29,6 +29,7 @@ jobs:
           gh release download --repo "$GITHUB_REPOSITORY" --pattern 'tonestrand-box-web-firmware-*.zip' --dir /tmp/fw
           unzip -o /tmp/fw/*.zip -d web/firmware
           test -f web/firmware/manifest.json
+          scripts/check-web-firmware.sh web/firmware # every file the manifest lists is there, with its size and checksum; otherwise the page would not install
           grep '"version"' web/firmware/manifest.json
       - uses: actions/upload-pages-artifact@v3
         with:

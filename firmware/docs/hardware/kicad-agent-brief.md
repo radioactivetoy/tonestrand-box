@@ -49,7 +49,7 @@ Also update this packet if you discover a pin conflict. Do not silently change f
 | --- | --- |
 | SDIO GPIOs, UART0, reset polarity | [pin-map.md](pin-map.md), `esp32-p4/sdkconfig.defaults` |
 | USB host behaviour | `esp32-p4/components/tonerelay/usb.c`, `esp32-p4/README.md` |
-| Flash size | `esp32-p4/partitions.csv` (16 MB device, 6 MB app + 8 MB LittleFS) |
+| Flash size | `esp32-p4/partitions.csv` (16 MB device, two 4 MB app slots + 8 MB LittleFS) |
 | C6 coprocessor | `esp_hosted` ~2.12.13, `CONFIG_SLAVE_IDF_TARGET_ESP32C6` |
 | P4 electrical | [ESP32-P4 datasheet](https://documentation.espressif.com/esp32-p4_datasheet_en.pdf), [P4 hardware design guidelines](https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32p4/esp-hardware-design-guidelines-en-master-esp32p4.pdf), [schematic checklist](https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32p4/schematic-checklist-esp32p4.html) |
 | NANO reference (copy USB-A + C6 only) | [NANO schematic PDF](https://files.waveshare.com/wiki/ESP32-P4-NANO/ESP32-P4-NANO-schematic.pdf) |
