@@ -13,7 +13,7 @@ Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helr
 - `/api/pair` refuses a request from a web page of another site (it could keep the pairing window busy).
 - `/raw` answers a WebSocket Close and ends the session at once, so the pedal is released then and not after the client's TCP connection dies or 6 s of silence.
 - Setting the box's own network (`wifi_ap_password`, `wifi_forget`, direct mode) reports a radio error instead of restarting the box.
-- Not run on a Box.
+- Tested on a Box (six Bluetooth restarts, 50 connect rounds, a stalled client); not yet tested: BOOT pairing, the setup page, unplugging the pedal, Bluetooth MIDI from a phone.
 
 ## 1.5.0 (27 Dec 2026): updates over Wi-Fi
 
