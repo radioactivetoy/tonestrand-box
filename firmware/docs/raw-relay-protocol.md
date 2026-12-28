@@ -14,30 +14,24 @@ in this repo's source.
 Goals
 - A client on the LAN can use the pedal as if it were plugged in by USB, with its own protocol implementation.
 - The box needs no knowledge of the pedal's protocol in this mode.
-- Existing behaviour (web GUI, `/ws`, `/api/cmd`) is unchanged while the mode is off.
+- `/api/cmd` and `/ws` carry only `ping`, `info` and the Wi-Fi setup operations (section 12).
 
 Non-goals: TLS, sharing the pedal between clients, protocol translation, any pedal logic on the box.
 
-## 2. The "relay only" setting
+## 2. Relay only
 
-Relay mode is a setting saved in NVS (key `relay_only`), **off by default**. It is read and changed with
-`GET` / `POST /api/relay` (section 8).
+The box is always a relay: it never opens a session of its own with the pedal (no handshake, no keepalives, no retries), and the pedal
+belongs to whichever client holds `/raw`. Until 1.5.x this was a setting saved in NVS (key `relay_only`) that could be switched off, which gave
+the box a session mode of its own; that mode and the setting were removed. A box that still has the old key saved ignores it (the key is erased
+at the first start). `GET /api/relay` still reports `"relay_only":true`, and `POST /api/relay {"on":false}` is refused (section 8).
 
-| Setting | Behaviour |
-|---|---|
-| off | As before. A client that connects to `/raw` is told `{"t":"error","code":"relay_unavailable"}` and the box closes the connection. |
-| on | The box does not open a session of its own with the pedal: no handshake, no keepalives, no retries. The pedal belongs to whichever client holds `/raw`. The box's own JSON ops that need a session find none open. |
-
-Rationale: a second handshake on a session the pedal already holds is a known way to wedge it [read: the
-existing code's comments]. Turn relay mode on before attaching the pedal: `POST /api/relay {"on":true}` fails with
-`409 busy` while the box's own session holds the pedal, because taking the pedal over without a session close can wedge it.
+Rationale: a second handshake on a session the pedal already holds is a known way to wedge it [read: the existing code's comments].
 
 ## 3. Connecting
 
 - `ws://<host>/raw` on the existing HTTP server (port 80). One client at a time.
 - Refusals arrive as a text message and a close, after the WebSocket upgrade (not as an HTTP status):
-  `relay_unavailable` (relay mode is off), `busy` (another client holds the pedal),
-  `box_session_open` (the box's own session already holds the pedal), `origin_not_allowed` (section 3a),
+  `busy` (another client holds the pedal), `origin_not_allowed` (section 3a),
   `unauthorized` (section 3c).
 - The box sets `TCP_NODELAY` and TCP keepalive on the socket (section 6a). Clients should set `TCP_NODELAY`
   too: they send transfers in quick pairs (for example 20 then 28 bytes), and Nagle's algorithm can hold the
@@ -62,7 +56,7 @@ Every box has a token: 128 random bits as 32 hex characters, made on first boot 
 `Authorization: Bearer <token>` on the `/raw` upgrade and on `POST /api/relay`. Without it, or with a wrong one, `/raw` answers
 `{"t":"error","code":"unauthorized"}` and a close, and `POST /api/relay` answers `401 {"ok":false,"error":"unauthorized"}`. The
 comparison takes the same time wherever the strings differ. `GET /api/relay` is open (a client needs it to find out whether a box
-wants a token: it says `"auth":"bearer"`), and so are `GET /api/info`, `GET /api/usb` and `GET /api/catalog` (read-only). `POST /api/cmd`, `/ws` and the catalog upload need the token too, with the exceptions in section 12.
+wants a token: it says `"auth":"bearer"`), and so are `GET /api/info` and `GET /api/usb` (read-only). `POST /api/cmd` and `/ws` need the token too, with the exceptions in section 12.
 
 The token travels as a header and not as a WebSocket subprotocol, because the HTTP server can echo only a fixed
 subprotocol, not a per-box value. A browser cannot set a header on a WebSocket; browsers are kept out by the `Origin` check
@@ -88,7 +82,7 @@ token: this is meant to keep out casual and drive-by access on a trusted network
 
 ### 3b. Profiles and names
 
-The names a box announces, its relay-only default and its front page come from a **profile**, chosen when the firmware is built
+The names a box announces and its front page come from a **profile**, chosen when the firmware is built
 (`esp32-p4/components/tonerelay/profiles/README.md`). A product built on ToneRelay supplies its own profile; the default profile is
 `tonerelay`. There is no runtime switch.
 
@@ -108,7 +102,7 @@ address the setup network goes off; if the Wi-Fi is lost for 40 s it comes back.
 [Measured on the box's serial log, with a profile that sets `setup_ap_only`: the setup network went off 45.0 s after the box got an
 address, and the BOOT hold ran the reset after 5.0 s; a phone kept listing the network name for 3 to 5 minutes after it had gone.
 With a saved network that does not exist, the first join attempt was at 5.3 s and the setup network was back on at 45.1 s, 39.8 s later.] A profile may also supply its own `GET /` page (it can use the `wifi_scan`, `wifi_join`
-and `wifi_status` operations of `/api/cmd`); without one, `GET /` is the ToneRelay editor. Holding the BOOT button for 5 s forgets
+and `wifi_status` operations of `/api/cmd`); without one, `GET /` is a small built-in page that joins a Wi-Fi network. Holding the BOOT button for 5 s forgets
 the Wi-Fi networks, the hotspot password and the token, and restarts the box, in every profile.
 
 The box keeps up to three Wi-Fi networks, the one joined last first. Three operations of `/api/cmd` concern them (what they may do without a token is in section 12):
@@ -149,7 +143,7 @@ bytes [measured]).
 - `{"t":"pedal_detached"}`, then a close, when the pedal leaves the bus. A USB read that fails otherwise sends
   `{"t":"error","code":"usb_error"}` and closes.
 - `{"t":"closing","reason":"client_silent"}`, then a close (section 6a).
-- `{"t":"error","code":...}`: `relay_unavailable`, `busy`, `box_session_open`, `origin_not_allowed`, `oversize`, `usb_error`.
+- `{"t":"error","code":...}`: `busy`, `box_session_open` (the box is closing the pedal's previous session; ask again), `origin_not_allowed`, `oversize`, `usb_error`.
 - *(planned)* `pedal_attached` for a pedal that arrives while a client is connected. Reserved codes: `usb_stall`,
   `no_pedal`, `internal`.
 
@@ -207,9 +201,8 @@ box is secured (`bearer`: it wants the token, section 3c). `id` is the same id t
 box by its id can find it again when the box joins another network and gets another address. The reset reason and
 lifecycle breadcrumbs that survive a reset are in the boot log, not here. Firmware with audio recording (ToneStrand Box 1.4.0 and later) adds an `audio` object (capability, `version`, `revision`, `signals`, `live_fetch`); a missing `audio` means it cannot record. It is described in [audio-capture-protocol.md](audio-capture-protocol.md).
 
-`POST /api/relay` takes exactly `{"on":true}` or `{"on":false}` and returns the same JSON. Anything else gets
-`400 {"ok":false,"error":"bad_request"}`. Turning the mode on while the box's own session holds the pedal gets
-`409 {"ok":false,"error":"busy"}` (section 2). Turning it off disconnects a connected client. The request needs the token
+`POST /api/relay` takes exactly `{"on":true}` or `{"on":false}`. `{"on":true}` returns the same JSON as `GET` (the box is always a relay, so it changes nothing); `{"on":false}` gets
+`409 {"ok":false,"error":"relay_only"}`. Anything else gets `400 {"ok":false,"error":"bad_request"}`. The request needs the token
 (section 3c), or it gets `401 {"ok":false,"error":"unauthorized"}`.
 
 ## 9. Versioning
@@ -242,9 +235,8 @@ off, `mdns-sd` found the box in every run [measured].
 
 | Request | Without a token |
 |---|---|
-| `GET /api/info`, `/api/usb`, `/api/relay`, `/api/catalog`, `GET /` | answered (read-only; they show the box id, pedal presence and the Wi-Fi name and address) |
+| `GET /api/info`, `/api/usb`, `/api/relay`, `GET /` | answered (read-only; they show the box id, pedal presence and the Wi-Fi name and address) |
 | `POST /api/relay`, `/raw`, `/api/audio/*` | refused (as before) |
-| `PUT /api/catalog/*`, `POST /api/catalog/commit` | `401 {"ok":false,"error":"unauthorized"}` |
 | `/ws` | the socket is closed right after the upgrade |
 | `POST /api/cmd` | only the operations below; the body must be sent as `Content-Type: application/json`, otherwise `415` |
 

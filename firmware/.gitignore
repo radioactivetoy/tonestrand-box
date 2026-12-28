@@ -8,17 +8,9 @@ __pycache__/
 .cursor/debug-*.log
 openhx/
 /target/
-vendor/tonepush/target/
-vendor/tonepush/.git
 hx-resources/
 /resources/
 helix_usb/
-hxbridge/certs/
-hxbridge/static/
-hxbridge/gui-fail-*.png
-web/node_modules/
-web/dist/
-web/*.png
 firmware/
 esp32-p4/target/
 esp32-p4/build/
@@ -27,7 +19,6 @@ esp32-p4/sdkconfig
 esp32-p4/sdkconfig.old
 esp32-p4/.embuild/
 esp32-p4/dependencies.lock
-esp32-p4/components/tonerelay/www_embed.c
 esp32-p4/components/tonerelay/slave_fw/*.bin
 esp32-p4/.c6-hosted/
 esp32-p4/.c6-slave/
@@ -45,27 +36,6 @@ skills-lock.json
 DESIGN.md
 .vscode/
 ToneRelay.code-workspace
-hxbridge/ble_client_example.py
-hxbridge/hlx_map.py
-hxbridge/mock_usb.py
-hxbridge/test_gui.py
-hxbridge/test_hlx_map.py
-scripts/capture-helix-filter.sh
-scripts/capture-usb.sh
-scripts/hx
-scripts/test-usb-harness.sh
-
-# Extra TonePush files on this Pi. Git tracks only the three crates we publish.
-/vendor/tonepush/*
-!/vendor/tonepush/Cargo.toml
-!/vendor/tonepush/crates/
-!/vendor/tonepush/tools/
-/vendor/tonepush/crates/*
-!/vendor/tonepush/crates/hx-proto/
-!/vendor/tonepush/crates/hx-usb/
-!/vendor/tonepush/crates/hx-catalog/
-/vendor/tonepush/tools/*
-!/vendor/tonepush/tools/hxresources/
 
 *.swp
 *~

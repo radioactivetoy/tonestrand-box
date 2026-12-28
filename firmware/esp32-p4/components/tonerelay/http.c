@@ -17,18 +17,8 @@
 #define TAG "tr_http"
 #define CMD_MAX (512 * 1024)
 
-typedef struct {
-    const char *path;
-    const uint8_t *data;
-    size_t len;
-} www_file_t;
-
-extern const www_file_t www_files[];
-extern const size_t www_files_count;
-
 char *hxbridge_handle_json(const char *json, int json_len);
 char *hxbridge_handle_limited_json(const char *json, int json_len, bool on_setup_network);
-char *hxbridge_catalog_reload(void);
 void hxbridge_free(char *p);
 
 void tonerelay_relay_register(httpd_handle_t srv);
@@ -36,7 +26,7 @@ bool tonerelay_relay_token_ok(httpd_req_t *req);
 void tonerelay_relay_on_close(httpd_handle_t hd, int fd);
 bool tonerelay_origin_allowed(httpd_req_t *req); /* relay.c: no Origin, or the page this box served */
 
-/* /api/cmd, /ws and the catalog upload carry no token (the Wi-Fi setup page has none to send). A browser on another web page must still not be
+/* /api/cmd and /ws carry no token (the Wi-Fi setup page has none to send). A browser on another web page must still not be
  * able to drive them (a cross-site POST is a "simple request" and needs no permission), so a request that names a foreign Origin is refused. */
 static bool foreign_page(httpd_req_t *req)
 {
@@ -64,70 +54,6 @@ static const char *FALLBACK =
     "password:document.getElementById('p').value})}).then(r=>r.json()).then(j=>{"
     "document.getElementById('m').textContent=JSON.stringify(j)})\">Join Wi-Fi</button>"
     "<pre id=m></pre></body></html>";
-
-static const char *mime_for(const char *path)
-{
-    const char *dot = strrchr(path, '.');
-    if (!dot) {
-        return "application/octet-stream";
-    }
-    if (strcmp(dot, ".html") == 0) {
-        return "text/html; charset=utf-8";
-    }
-    if (strcmp(dot, ".js") == 0) {
-        return "text/javascript; charset=utf-8";
-    }
-    if (strcmp(dot, ".css") == 0) {
-        return "text/css; charset=utf-8";
-    }
-    if (strcmp(dot, ".json") == 0) {
-        return "application/json";
-    }
-    if (strcmp(dot, ".svg") == 0) {
-        return "image/svg+xml";
-    }
-    if (strcmp(dot, ".png") == 0) {
-        return "image/png";
-    }
-    if (strcmp(dot, ".woff2") == 0) {
-        return "font/woff2";
-    }
-    if (strcmp(dot, ".webmanifest") == 0) {
-        return "application/manifest+json";
-    }
-    return "application/octet-stream";
-}
-
-static const www_file_t *find_www(const char *uri)
-{
-    char buf[160];
-    const char *path = uri;
-    const char *q = strchr(uri, '?');
-    if (q) {
-        size_t n = (size_t)(q - uri);
-        if (n >= sizeof(buf)) {
-            n = sizeof(buf) - 1;
-        }
-        memcpy(buf, uri, n);
-        buf[n] = 0;
-        path = buf;
-    }
-    if (strcmp(path, "/") == 0) {
-        path = "/index.html";
-    }
-    /* iOS Add to Home Screen probes several names, often with HEAD first. */
-    if (strcmp(path, "/favicon.ico") == 0 ||
-        strcmp(path, "/apple-touch-icon-precomposed.png") == 0 ||
-        strncmp(path, "/apple-touch-icon-", 18) == 0) {
-        path = "/apple-touch-icon.png";
-    }
-    for (size_t i = 0; i < www_files_count; i++) {
-        if (strcmp(www_files[i].path, path) == 0) {
-            return &www_files[i];
-        }
-    }
-    return NULL;
-}
 
 static esp_err_t send_json(httpd_req_t *req, const char *cmd)
 {
@@ -305,97 +231,6 @@ static esp_err_t api_cmd(httpd_req_t *req)
     return err;
 }
 
-static const char *catalog_filename(const char *uri)
-{
-    const char *prefix = "/api/catalog/";
-    size_t n = strlen(prefix);
-    if (strncmp(uri, prefix, n) != 0) {
-        return NULL;
-    }
-    const char *name = uri + n;
-    return tonerelay_catalog_name_ok(name);
-}
-
-static esp_err_t api_catalog_get(httpd_req_t *req)
-{
-    char buf[1536];
-    int n = tonerelay_catalog_status_json(buf, sizeof(buf));
-    if (n < 0 || n >= (int)sizeof(buf)) {
-        httpd_resp_set_status(req, "500 Internal Server Error");
-        return httpd_resp_sendstr(req, "{\"ok\":false}");
-    }
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return httpd_resp_send(req, buf, n);
-}
-
-static esp_err_t api_catalog_put(httpd_req_t *req)
-{
-    if (foreign_page(req)) {
-        return ESP_OK;
-    }
-    if (!tonerelay_relay_token_ok(req)) {
-        return unauthorized(req);
-    }
-    const char *name = catalog_filename(req->uri);
-    if (!name) {
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"unknown catalog file\"}");
-    }
-    int len = req->content_len;
-    if (len <= 0 || len > 6 * 1024 * 1024) {
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"bad size\"}");
-    }
-    FILE *f = tonerelay_catalog_open_put(name);
-    if (!f) {
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "open failed");
-    }
-    char chunk[4096];
-    int got = 0;
-    while (got < len) {
-        int want = (int)sizeof(chunk);
-        if (want > len - got) {
-            want = len - got;
-        }
-        int n = httpd_req_recv(req, chunk, (size_t)want);
-        if (n <= 0) {
-            fclose(f);
-            return ESP_FAIL;
-        }
-        if (fwrite(chunk, 1, (size_t)n, f) != (size_t)n) {
-            fclose(f);
-            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "write failed");
-        }
-        got += n;
-    }
-    fclose(f);
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    char out[160];
-    int n = snprintf(out, sizeof(out), "{\"ok\":true,\"name\":\"%s\",\"bytes\":%d}", name, got);
-    return httpd_resp_send(req, out, n);
-}
-
-static esp_err_t api_catalog_commit(httpd_req_t *req)
-{
-    if (foreign_page(req)) {
-        return ESP_OK;
-    }
-    if (!tonerelay_relay_token_ok(req)) {
-        return unauthorized(req);
-    }
-    char *out = hxbridge_catalog_reload();
-    if (!out) {
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no reply");
-    }
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    esp_err_t err = httpd_resp_sendstr(req, out);
-    hxbridge_free(out);
-    return err;
-}
-
 static esp_err_t static_get(httpd_req_t *req)
 {
     /* A profile may bring a front page of its own (a product's setup and status page) in place of the stock one. */
@@ -409,23 +244,6 @@ static esp_err_t static_get(httpd_req_t *req)
             return httpd_resp_send(req, NULL, (ssize_t)len);
         }
         return httpd_resp_send(req, html, (ssize_t)len);
-    }
-    const www_file_t *f = find_www(req->uri);
-    if (f) {
-        httpd_resp_set_type(req, mime_for(f->path));
-        if (strcmp(f->path, "/index.html") == 0) {
-            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-        } else if (strcmp(f->path, "/apple-touch-icon.png") == 0 ||
-                   strncmp(f->path, "/icon-", 6) == 0) {
-            httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=86400");
-        } else {
-            httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=31536000");
-        }
-        /* HEAD: same Content-Length, no body. iOS probes icons this way. */
-        if (req->method == HTTP_HEAD) {
-            return httpd_resp_send(req, NULL, (ssize_t)f->len);
-        }
-        return httpd_resp_send(req, (const char *)f->data, (ssize_t)f->len);
     }
     if (strcmp(req->uri, "/") == 0 || strcmp(req->uri, "/index.html") == 0) {
         httpd_resp_set_type(req, "text/html; charset=utf-8");
@@ -668,21 +486,6 @@ void tonerelay_http_start(void)
         .method = HTTP_POST,
         .handler = api_cmd,
     };
-    const httpd_uri_t cat_get = {
-        .uri = "/api/catalog",
-        .method = HTTP_GET,
-        .handler = api_catalog_get,
-    };
-    const httpd_uri_t cat_put = {
-        .uri = "/api/catalog/*",
-        .method = HTTP_PUT,
-        .handler = api_catalog_put,
-    };
-    const httpd_uri_t cat_commit = {
-        .uri = "/api/catalog/commit",
-        .method = HTTP_POST,
-        .handler = api_catalog_commit,
-    };
     const httpd_uri_t ws = {
         .uri = "/ws",
         .method = HTTP_GET,
@@ -703,9 +506,6 @@ void tonerelay_http_start(void)
     httpd_register_uri_handler(srv, &info);
     httpd_register_uri_handler(srv, &usb);
     httpd_register_uri_handler(srv, &cmd);
-    httpd_register_uri_handler(srv, &cat_get);
-    httpd_register_uri_handler(srv, &cat_commit);
-    httpd_register_uri_handler(srv, &cat_put);
     httpd_register_uri_handler(srv, &ws);
     tonerelay_relay_register(srv); /* before the /* wildcard so /raw and /api/relay match first */
     tonerelay_audcap_register(srv); /* nothing unless the audio test is built in */
@@ -713,5 +513,5 @@ void tonerelay_http_start(void)
     tonerelay_ota_register(srv);
     httpd_register_uri_handler(srv, &any);
     httpd_register_uri_handler(srv, &any_head);
-    ESP_LOGI(TAG, "HTTP on :80 (%u web files)", (unsigned)www_files_count);
+    ESP_LOGI(TAG, "HTTP on :80");
 }

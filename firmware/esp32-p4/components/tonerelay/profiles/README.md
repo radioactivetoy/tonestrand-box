@@ -1,7 +1,7 @@
 # Profiles
 
 A profile is what makes a build of the firmware one product: the names the box shows the network (Wi-Fi setup network, host name, mDNS
-instance and service type), whether relay-only is on until someone changes it, and optionally a front page of its own. It is chosen when the
+instance and service type) and optionally a front page of its own. It is chosen when the
 firmware is built, not switched at run time.
 
 `profiles/tonerelay` is the default. A product built on ToneRelay keeps its profile in its own repository and points the build at it:

@@ -30,14 +30,14 @@ espflash flash -p PORT --chip esp32p4 --non-interactive \
   target/riscv32imafc-esp-espidf/debug/hxbridge-p4
 ```
 
-Replace `PORT` with the UART device. Do not skip `--partition-table` (8 MB catalog LittleFS).
+Replace `PORT` with the UART device. Do not skip `--partition-table` (the two app slots).
 
 4. Serial log (only after auto-reset is proven off, or use a button reset): USB host start, then C6, HTTP. SoftAP `ToneRelay`.
 
 ## Radio
 
 1. Phone or laptop sees `ToneRelay` (open SoftAP until the wizard sets a password).
-2. `http://192.168.4.1` or `http://tonerelay.local` loads the SPA.
+2. `http://192.168.4.1` or `http://tonerelay.local` loads the setup page.
 3. Optional: join 2.4 GHz STA. 5 GHz APs will not appear (C6).
 
 ## Helix USB

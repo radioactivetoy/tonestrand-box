@@ -110,13 +110,12 @@ Copy C6 pad numbers from the [NANO schematic](https://files.waveshare.com/wiki/E
 
 ```mermaid
 flowchart LR
-  spa["SPA in flash\nHTTP"]
-  http["httpd + WS"]
-  rust["hxbridge-p4 Rust\nhx-usb session"]
+  app["ToneStrand\n(over Wi-Fi)"]
+  http["httpd + /raw relay"]
   cusb["usb.c host"]
   helix["Helix IF0 bulk"]
 
-  spa --> http --> rust --> cusb --> helix
+  app --> http --> cusb --> helix
 ```
 
 The PCB does not implement this. It only has to keep 3V3, SDIO, and HS USB alive while it runs.

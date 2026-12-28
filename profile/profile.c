@@ -28,6 +28,5 @@ const tonerelay_profile_t TONERELAY_PROFILE = {
     .ap_prefix = "ToneStrand Box",     /* the setup network, "ToneStrand Box e7fb0b" */
     .with_id = true,
     .setup_ap_only = true,             /* the setup network goes off once the box has joined one */
-    .relay_only_default = true,        /* a ToneStrand Box is a relay: the pedal belongs to the app */
     .setup_page = setup_page,
 };

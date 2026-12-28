@@ -1,11 +1,3 @@
-if(NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/www_embed.c")
-    file(WRITE "${CMAKE_CURRENT_LIST_DIR}/www_embed.c"
-         "#include <stddef.h>\n#include <stdint.h>\n"
-         "typedef struct { const char *path; const uint8_t *data; size_t len; } www_file_t;\n"
-         "const www_file_t www_files[] = {{0}};\n"
-         "const size_t www_files_count = 0;\n")
-endif()
-
 set(_tonerelay_partitions "${CMAKE_CURRENT_LIST_DIR}/../../partitions.csv")
 if(EXISTS "${_tonerelay_partitions}")
     foreach(_dest IN ITEMS "${CMAKE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/..")
@@ -13,14 +5,6 @@ if(EXISTS "${_tonerelay_partitions}")
             file(COPY "${_tonerelay_partitions}" DESTINATION "${_dest}")
         endif()
     endforeach()
-endif()
-
-if(NOT CMAKE_BUILD_EARLY_EXPANSION)
-    execute_process(
-        COMMAND python3 "${CMAKE_CURRENT_LIST_DIR}/gen_www.py"
-                "${CMAKE_CURRENT_LIST_DIR}/../../../hxbridge/static"
-                "${CMAKE_CURRENT_LIST_DIR}/www_embed.c"
-    )
 endif()
 
 # The build's profile (profiles/README.md): the default one in this folder, or the one TONERELAY_PROFILE_DIR points at.
@@ -47,7 +31,6 @@ idf_component_register(
         "http.c"
         "relay.c"
         "profile.c"
-        "ble.c"
         "blemidi.c"
         "midi_ble.c"
         "usb_midi.c"
@@ -62,8 +45,6 @@ idf_component_register(
         "cache_arb.c"
         "c6_ota.c"
         "c6_ota_core.c"
-        "catalog.c"
-        "www_embed.c"
     INCLUDE_DIRS "include"
     EMBED_TXTFILES ${_profile_embed} "ota_pubkey.pem"
     PRIV_REQUIRES
@@ -80,7 +61,6 @@ idf_component_register(
         vfs
         driver
         esp_hosted
-        joltwallet__littlefs
         app_update
         mbedtls
 )

@@ -11,15 +11,15 @@ How a Box updates itself from ToneStrand, what protects it, and what the maintai
 | ota_0 | 0x10000 | 4 MB |
 | ota_1 | 0x410000 | 4 MB |
 | otadata (which slot runs, and whether the new one is confirmed) | 0x810000 | 8 KB |
-| catalog (LittleFS) | 0x820000 | 7.875 MB |
+| catalog (LittleFS, not used: kept so the layout does not change) | 0x820000 | 7.875 MB |
 
-Up to 1.4.x there was one 6 MB `factory` slot and an 8 MB catalog. The app image is 3.3 MB (the `hxbridge-p4` file in a release is the bigger ELF with debug information, not what runs), so two 4 MB slots fit and the catalog (Line 6 model files for the Box's own web editor; ToneStrand never reads them) keeps almost all of its 8 MB.
+Up to 1.4.x there was one 6 MB `factory` slot and an 8 MB catalog. The app image is 3.3 MB (the `hxbridge-p4` file in a release is the bigger ELF with debug information, not what runs), so two 4 MB slots fit and the catalog partition (once used for Line 6 model files for the Box's own web editor, which is gone; ToneStrand never read them) keeps almost all of its 8 MB, unused.
 
 ## The move to the new layout (once, by cable)
 
 A Box on 1.4.x cannot be moved over Wi-Fi, because the update needs the second slot and a new bootloader. Install the first version with updates by cable (web installer or `scripts/flash.sh`). The installer writes the bootloader, the partition table, the app and a blank `otadata`; it does **not** touch the settings (0x9000), so Wi-Fi, token and pairings stay.
 
-The catalog is lost: it now starts at another place and is 128 KB smaller, so the old file system does not mount and the Box formats it at the first start. Anyone who copied the HX Edit files in has to do it again (the setup page asks for them). A Box with an empty catalog loses nothing.
+The catalog is lost: it now starts at another place and is 128 KB smaller, so the old file system does not mount and the Box formats it at the first start. Nothing of value was in it: ToneStrand never used it.
 
 Way back: flash release 1.4.2 by cable with its own `partitions.csv` (the old layout). Settings stay.
 

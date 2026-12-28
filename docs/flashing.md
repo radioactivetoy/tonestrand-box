@@ -20,7 +20,7 @@ You also need [ToneStrand](https://github.com/radioactivetoy/ToneStrand) on your
 
 1. Build the firmware: see [build.md](dev/build.md). The result is the file `hxbridge-p4` plus the partition table `firmware/esp32-p4/partitions.csv`.
 2. Connect the board's **UART USB-C** port to your computer and find the port (a COM port on Windows, `/dev/ttyACM0` on Linux, `/dev/cu.usbmodem...` on macOS).
-3. Flash (the partition table is needed, otherwise the layout is wrong and the catalog partition is not created):
+3. Flash (the partition table is needed, otherwise the layout is wrong):
 
 ```bash
 espflash flash -p COM5 --chip esp32p4 --partition-table partitions.csv --partition-table-offset 0x8000 --bootloader bootloader.bin hxbridge-p4

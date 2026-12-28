@@ -791,14 +791,13 @@ int tonerelay_wifi_status_json(char *buf, size_t len)
         buf,
         len,
         "{\"ok\":true,\"op\":\"wifi_status\",\"setup_required\":%s,\"sta\":%s,"
-        "\"sta_configured\":%s,\"ap_secured\":%s,\"catalog_ready\":%s,"
+        "\"sta_configured\":%s,\"ap_secured\":%s,"
         "\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"ap\":\"%s\","
         "\"ap_ip\":\"192.168.4.1\",\"direct\":%s,\"mdns\":\"%s.local\",\"saved\":[%s]}",
         tonerelay_wifi_setup_required() ? "true" : "false",
         s_sta_up ? "true" : "false",
         s_sta_configured ? "true" : "false",
         s_ap_secured ? "true" : "false",
-        tonerelay_catalog_ready() ? "true" : "false",
         ssid,
         s_sta_ip,
         s_sta_rssi,
@@ -920,7 +919,7 @@ bool tonerelay_wifi_direct(void)
 
 bool tonerelay_wifi_setup_required(void)
 {
-    return !s_ap_secured || !tonerelay_catalog_ready();
+    return !s_ap_secured; /* the first step of setup is a password for the own network */
 }
 
 bool tonerelay_wifi_ap_secured(void)
