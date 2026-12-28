@@ -498,7 +498,11 @@ static esp_err_t raw_handler(httpd_req_t *req)
     }
     if (frame.type == HTTPD_WS_TYPE_CLOSE) {
         crumb(12);
-        return ESP_OK;
+        /* /raw handles control frames itself (handle_ws_control_frames), so the server answers neither PING nor CLOSE. Answer the Close and let the
+         * session end: the pedal is released now, not when the client's TCP connection dies or 6 s of silence pass. */
+        httpd_ws_frame_t bye = {.final = true, .type = HTTPD_WS_TYPE_CLOSE};
+        httpd_ws_send_frame(req, &bye);
+        return ESP_FAIL;
     }
     if (frame.len > RAW_OUT_MAX) {
         send_text("{\"t\":\"error\",\"code\":\"oversize\"}");
@@ -777,6 +781,11 @@ void tonerelay_relay_pair_press(void)
 static esp_err_t pair_api(httpd_req_t *req)
 {
     char out[160];
+    /* Like the other commands: a web page from elsewhere must not be able to open the window (it cannot read the answer, but it could keep the
+     * window busy so that nobody else can pair). */
+    if (!tonerelay_origin_allowed(req)) {
+        return json_reply(req, "403 Forbidden", "{\"ok\":false,\"error\":\"origin_not_allowed\"}");
+    }
     if (req->method == HTTP_POST) {
         int64_t now = now_ms();
         if (s_pair_until_ms != 0 && now < s_pair_until_ms) {

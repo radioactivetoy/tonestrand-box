@@ -640,7 +640,9 @@ void tonerelay_http_start(void)
     cfg.lru_purge_enable = false;
     cfg.max_open_sockets = 10;
     cfg.recv_wait_timeout = 60;
-    cfg.send_wait_timeout = 60;
+    /* The server is one task: a client that stops reading holds every other request, the pedal's /raw frames included (the relay drops a client
+     * after 6 s of silence). Nothing the Box sends needs more than a few seconds per send; an update is a receive. */
+    cfg.send_wait_timeout = 10;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.server_port = 80;
     cfg.close_fn = ws_on_close;

@@ -8,6 +8,12 @@ Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helr
 - Fix: switching Bluetooth MIDI on or off (the restart the Box starts itself) now closes the pedal's session first, like every other restart (update, reset button, failed trial). Before, the app could disconnect and switch Bluetooth within 0.1 s, so the restart could land in the middle of the check that closes the previous session. The task that does the restart had 3072 bytes of stack and overflowed in that check (a "Stack protection fault" seen on a Box, 3056 usable bytes); it now has 6144, the same as the task that runs the same check after a client leaves. The two update tasks that call the same check (the restart after an update and the trial before a rollback) went from 4096 to 6144 bytes for the same reason. Not tested on a Box.
 - Docs: the host version of the Wi-Fi chip software is 2.12.13 in `docs/dev/c6-coprocessor.md` (it said 2.12.0), and `docs/dev/ota.md` now says when the app writes the Wi-Fi chip.
 - The Bluetooth MIDI parser's host test (`test/blemidi_test.c`) now runs in `scripts/host-tests.sh`, so CI runs it; it was never wired in.
+- The pedal's USB MIDI client (a third USB client that claims the pedal's MIDI interface and keeps two tasks running) now starts only while Bluetooth MIDI is switched on; before it ran at every start although Bluetooth is off by default.
+- The web server gives up on a send to a stalled client after 10 s (was 60 s): one phone that stops reading no longer holds every other request, and with it the pedal's editing session (the relay drops a client after 6 s of silence).
+- `/api/pair` refuses a request from a web page of another site (it could keep the pairing window busy).
+- `/raw` answers a WebSocket Close and ends the session at once, so the pedal is released then and not after the client's TCP connection dies or 6 s of silence.
+- Setting the box's own network (`wifi_ap_password`, `wifi_forget`, direct mode) reports a radio error instead of restarting the box.
+- Tested on a Box (six Bluetooth restarts, 50 connect rounds, a stalled client); not yet tested: BOOT pairing, the setup page, unplugging the pedal, Bluetooth MIDI from a phone.
 
 ## 1.5.0 (27 Dec 2026): updates over Wi-Fi
 
