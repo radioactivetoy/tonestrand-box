@@ -1,6 +1,6 @@
 # The ESP32-C6 co-processor
 
-The ESP32-P4 has no radio. On the Waveshare ESP32-P4-NANO an **ESP32-C6-MINI-1** provides Wi-Fi 6 and Bluetooth 5, connected over SDIO (CLK 18, CMD 19, D0 to D3 14 to 17, RESET 54). The P4 talks to it with **ESP-Hosted** (host version 2.12.0 here).
+The ESP32-P4 has no radio. On the Waveshare ESP32-P4-NANO an **ESP32-C6-MINI-1** provides Wi-Fi 6 and Bluetooth 5, connected over SDIO (CLK 18, CMD 19, D0 to D3 14 to 17, RESET 54). The P4 talks to it with **ESP-Hosted** (host version 2.12.13 here, pinned in `idf_component.yml`).
 
 ## What went wrong in the Helrig Box
 

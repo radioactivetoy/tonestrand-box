@@ -9,6 +9,8 @@ cc -std=gnu11 -Wall -Wextra -Werror -I.. -o "$tmp/audcap_core_test" audcap_core_
 "$tmp/audcap_core_test"
 cc -std=gnu11 -Wall -Wextra -Werror -I.. -o "$tmp/diag_core_test" diag_core_test.c ../diag_core.c
 "$tmp/diag_core_test"
+cc -std=gnu11 -Wall -Wextra -Werror -I.. -o "$tmp/blemidi_test" blemidi_test.c ../blemidi.c
+"$tmp/blemidi_test"
 cc -std=gnu11 -Wall -Wextra -Werror -I.. -o "$tmp/c6_ota_core_test" c6_ota_core_test.c ../c6_ota_core.c
 "$tmp/c6_ota_core_test"
 cc -std=gnu11 -Wall -Wextra -Werror -I.. -o "$tmp/ota_core_test" ota_core_test.c ../ota_core.c
