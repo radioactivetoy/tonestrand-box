@@ -70,4 +70,4 @@ Bench-only broken modes (workflow input `broken`, never for a tag): 1 crash, 2 a
 ## Open points
 
 - Tested on a Box: see [status](../status.md).
-- Only the application is updated. The C6's Wi-Fi firmware (embedded in the app) is not part of this. At start-up the app writes it only when the chip is blank or older than the embedded version, at most twice, and not while the new application is still on trial (see [the C6 co-processor](c6-coprocessor.md)). Raising the pinned `esp_hosted` version is a separate decision: the chip is then updated at the first start after the confirmed update.
+- Only the application is updated. The C6's Wi-Fi firmware (embedded in the app) is not part of this. At start-up the app writes it only when the chip is blank or unreadable (reports 0.0.0), at most twice, and not while the new application is still on trial (see [the C6 co-processor](c6-coprocessor.md)). Raising the pinned `esp_hosted` version does not update a chip that already reports a version: updating an older chip is a separate decision.

@@ -35,7 +35,7 @@ Last updated 28 Dec 2026 (release 1.6.0). "Verified" means we did it on our boar
 - **The cases with the router switched off** (an update sent over the Box's own network, and the router going off right after an update). Earlier tests used bench builds with a public test key and curl.
 - Long editing sessions, and other pedals than the HX Stomp.
 - Pairing a phone, iPad or Mac for Bluetooth MIDI, and sending MIDI to the pedal (also not on the 1.6.0 build, where the pedal's USB MIDI client now starts only while Bluetooth MIDI is on).
-- The Wi-Fi chip image inside the release: the 1.6.0 test builds left it out so the chip could not be written. The updater's decisions are host-tested; the release's embedded 2.12.13 image on a chip that already reports 2.12.13 (nothing is written) was not run with this updater.
+- The Wi-Fi chip image inside the release: the 1.6.0 test builds left it out so the chip could not be written. The updater's decisions are host-tested (only a blank or unreadable chip is written); the release's embedded 2.12.13 image on a chip that already reports 2.12.13 (nothing is written) is checked in the update test of the release candidate.
 - An update from the published 1.5.0 to the published 1.6.0 over Wi-Fi (release key); the same mechanism ran between two test-signed builds.
 - An `httpd_uri handler execution failed` warning in the log: seen once, cause unknown.
 
