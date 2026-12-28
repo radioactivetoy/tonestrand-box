@@ -55,7 +55,7 @@ Get-Content -Raw ota-signing-key.pem | gh secret set OTA_SIGNING_KEY --repo radi
 
 1. Copy `ota-signing-key.pem` to a backup that is not the PC (a password manager's secure note, or a USB stick kept elsewhere). Do not commit it, mail it or paste it in a chat.
 2. Commit `ota_pubkey.pem` (public) as `firmware/esp32-p4/components/tonerelay/ota_pubkey.pem`.
-3. Before the long build, the release workflow checks that the secret is the private half of that file and stops if it is not, or if the file is the public test key. It never prints the secret. `scripts/sign-update.sh` checks the finished signature against the same file.
+3. Before the long build, the `key-check` job of the release workflow checks that the secret is the private half of that file and stops if it is not, or if the file is the public test key. It never prints the secret. The `sign` job signs the image with it, and `scripts/sign-update.sh` checks the finished signature against the same file. The build job never sees the secret.
 
 **If the key is lost:** nothing breaks on the Boxes, but no new update can be signed for the Boxes that exist. Make a new key, put its public half in the firmware, and release; every Box needs that one release by cable, after which updates over Wi-Fi work again with the new key.
 
