@@ -1,6 +1,6 @@
 # Status: what is tested and what is not
 
-Last updated 27 Dec 2026 (release 1.5.0). "Verified" means we did it on our board (one Waveshare ESP32-P4-NANO). "Inherited" means the Helrig Box project reports it and we have not repeated it on this fork.
+Last updated 28 Dec 2026 (release 1.6.0). "Verified" means we did it on our board (one Waveshare ESP32-P4-NANO). "Inherited" means the Helrig Box project reports it and we have not repeated it on this fork.
 
 ## Verified on this fork
 
@@ -28,12 +28,14 @@ Last updated 27 Dec 2026 (release 1.5.0). "Verified" means we did it on our boar
 | Updates over Wi-Fi, round 3 (27 Dec 2026, bench builds with the public test key, one Box, main `386e8da` plus the update work `cbbc5db`) | Cable flash kept the settings, the token checks were right and `/raw` hello answered 5 of 5. An update over Wi-Fi: upload 35 s, the Box answered again after 13 s, confirmed after 59 s. A build whose web socket accepts any token went back to the previous version after 145 s (`last_trial` "went back, ...: web socket not answering at 120s", `startup_fault` false). Refusals left the Box unchanged. Five restarts by `espflash reset` were clean. `last_trial` stayed empty after the good update until the next restart; fixed in the code afterwards, not re-tested on a Box in that round. |
 | Build 1.5.0-rc1 (27 Dec 2026, main `cec4555`, signed with the release key, cable install, one Box with an HX Stomp and ToneStrand) | Passed: the cable install, the token checks, hello 5 of 5, 10 of 10 reopens at 0 s, a write followed by a reopen, 6 load rounds, no USB drops. **Failed:** one new session 15 s after a write got no channel confirmation; the Box was then reset 5 times from a few seconds later on, and the pedal no longer answered the editing handshake until it was switched off and on. It is not known whether this is new in 1.5.0 or the known restart-during-a-connection issue. A first fix is being tested and would follow as 1.5.1. |
 | Release 1.5.0 over Wi-Fi (27 Dec 2026, published release signed with the release key, one Box on 1.5.0-rc1, ToneStrand 1.3.0's update window) | The Box took the published 1.5.0 over Wi-Fi: slot `ota_1`, state valid, `last_trial` "1.5.0: confirmed after 46s" (so `last_trial` shows the result without a restart). First update with the release key and the app's window against a real Box. Not tested: the router switched off during an update, another Box. |
+| Release 1.6.0 (28 Dec 2026, the finished image signed with the release key and sent over Wi-Fi from the published 1.5.0; one Box with an HX Stomp, ToneStrand 1.4.1) | Confirmed after 47 s. The log shows the Wi-Fi chip (2.12.13) left alone (`C6 image 2.12.13 embedded, 0 earlier tries: same version`, no write). 50 of 50 connect rounds, a slot read and a take complete, settings and pairing kept. Lowest free internal memory after the same 50 rounds: 121 KB on 1.5.0, 230 KB on 1.6.0. The same code as a test build (main `16eb0e7`, no chip image, public test key) also passed the old `relay_only` setting erased at start (relay only, `POST /api/relay` off answers 409), the setup commands needing the token, Bluetooth switch rounds, an update over Wi-Fi between two test builds with a rollback, a stalled client, the setup page from a factory reset, BOOT pairing and unplugging the pedal (not repeated on the final image). A pedal cable replug within about 2 to 3 seconds with ToneStrand connected left the pedal silent, as on 1.5.0 (see Known issues). |
 
 ## Not tested yet
 
 - **The cases with the router switched off** (an update sent over the Box's own network, and the router going off right after an update). Earlier tests used bench builds with a public test key and curl.
 - Long editing sessions, and other pedals than the HX Stomp.
-- Pairing a phone, iPad or Mac for Bluetooth MIDI, and sending MIDI to the pedal.
+- Pairing a phone, iPad or Mac for Bluetooth MIDI, and sending MIDI to the pedal (also not on the 1.6.0 build, where the pedal's USB MIDI client now starts only while Bluetooth MIDI is on).
+- Writing a blank or unreadable Wi-Fi chip (the first install on a blank board) with this version of the updater: the decisions are host-tested; no chip was written on a Box.
 - An `httpd_uri handler execution failed` warning in the log: seen once, cause unknown.
 
 ## Inherited from the Helrig Box (not repeated here)
@@ -46,7 +48,7 @@ Helix LT and HX Stomp tested upstream; Bluetooth MIDI with an HX Stomp, an iPad,
 
 ## Known issues
 
-- **The pedal can stay silent after a RESET press or a crash with ToneStrand connected** ("did not answer the opening handshake"). Replug the pedal's USB cable, or take all power off the Box and switch it on. Closing ToneStrand first, updates and restarts the Box makes itself do not cause it since 1.4.2. See [troubleshooting](troubleshooting.md).
+- **The pedal can stay silent after a RESET press or a crash with ToneStrand connected** ("did not answer the opening handshake"). Unplug the pedal's USB cable, wait 5 seconds, and plug it in again, or take all power off the Box and switch it on. A quick replug (under about 2 to 3 seconds) with ToneStrand connected can leave the pedal silent too; this is the same on 1.5.0. Closing ToneStrand first, updates and restarts the Box makes itself do not cause it since 1.4.2. See [troubleshooting](troubleshooting.md).
 - An `httpd_uri handler execution failed` warning in the log was seen once; cause unknown.
 
 ## Known limitations (read before relying on it)

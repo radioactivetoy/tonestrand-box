@@ -13,10 +13,12 @@ The pedal's editing channel is stuck. Since 1.4.2 the Box closes the session on 
 quitting ToneStrand, updating the Box, and restarts the Box makes by itself no longer cause it. It can still happen after a **RESET
 press or a crash while ToneStrand is connected**, and after installing 1.4.1 or older.
 
-1. Unplug the pedal's USB cable from the Box and plug it in again, or
+1. Unplug the pedal's USB cable from the Box, wait 5 seconds, and plug it in again, or
 2. take all power off the Box (the pedal's USB port loses power too), wait about 10 seconds, switch it on.
 
 **Known issues in 1.5.0.** Now and then a new connection to the Box fails: try again, it usually works. If the Box restarts during or right after a connection, the pedal can stop answering until the Box is switched off and on or the pedal's cable is replugged (one test on one Box saw it after five quick restarts in a row; whether it is new in 1.5.0 is not known, and a fix is being tested). A client that connects right after another one has left now waits up to 4 seconds for the Box to close the previous session.
+
+A replug that is too quick does not free it, and can cause it: if the cable is plugged back in within about 2 to 3 seconds while ToneStrand is connected, the pedal can stay silent. With the cable out for 3.6 seconds or longer the pedal answered every time (six pulls on one HX Stomp, the same on 1.5.0). Leave the cable out for 5 seconds.
 
 Pressing RESET does not free it. If it keeps happening, run ToneStrand's **Gig check** (connection menu): it shows crashes,
 power dips and low memory.
@@ -69,7 +71,7 @@ Do not hold BOOT while plugging the power in: that starts the chip's download mo
 
 | You see | What to do |
 |---|---|
-| ToneStrand does not find the pedal | Replug the pedal's USB cable (into the Box's USB-A port). If it is still missing, unplug the pedal's 9 V power for a moment. |
+| ToneStrand does not find the pedal | Unplug the pedal's USB cable (at the Box's USB-A port), wait 5 seconds, and plug it in again. If it is still missing, unplug the pedal's 9 V power for a moment. |
 | "another computer is using the pedal through this box" | Disconnect the other ToneStrand; the Box serves one editor at a time. |
 | "the box lost USB contact with the pedal" | Check the USB cable and the pedal's power. Gig check counts how often the pedal dropped off the port. |
 

@@ -5,9 +5,9 @@
  * Plain C with no ESP-IDF headers, so test/c6_ota_core_test.c runs on a PC.
  *
  * The rule: write only when the chip reports 0.0.0 or its version cannot be read at all (nothing usable on it: the first install on a blank
- * board), or when its version is strictly OLDER than the image built into this firmware, and then at most C6_OTA_MAX_TRIES times in a row
- * (the blank case too). Never write when the chip is equal or newer, and never from an application that is still on trial after an update
- * over Wi-Fi: the restart that follows a write would send it back to the old version. It writes at a later start, once confirmed.
+ * board), and then at most C6_OTA_MAX_TRIES times in a row. A chip that reports any version is never written, older, equal or newer, and
+ * never from an application that is still on trial after an update over Wi-Fi: the restart that follows a write would send it back to the
+ * old version. It writes at a later start, once confirmed.
  */
 
 #include <stdbool.h>
@@ -29,7 +29,7 @@ typedef enum {
     C6_OTA_NO_GAVE_UP, /* older, but already tried C6_OTA_MAX_TRIES times without the version changing */
     C6_OTA_NO_NO_IMAGE, /* no usable embedded version (not built in or unparsed) */
     C6_OTA_YES_BLANK,  /* the chip reports 0.0.0 */
-    C6_OTA_YES_OLDER,  /* the chip is older than the embedded image */
+    C6_OTA_NO_OLDER,   /* the chip reports a version older than the embedded image: left alone (only a blank or unreadable chip is written) */
     C6_OTA_NO_ON_TRIAL, /* a write is due, but this application has not confirmed itself yet: wait for a later start */
 } c6_ota_verdict_t;
 

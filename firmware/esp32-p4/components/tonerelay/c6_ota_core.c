@@ -35,7 +35,7 @@ c6_ota_verdict_t c6_ota_decide(c6_ver_t reported, c6_ver_t embedded, uint32_t tr
         if (c > 0) {
             return C6_OTA_NO_NEWER;
         }
-        want = tries >= C6_OTA_MAX_TRIES ? C6_OTA_NO_GAVE_UP : C6_OTA_YES_OLDER;
+        return C6_OTA_NO_OLDER; /* a chip with a readable version is left alone, as in 1.5.0 */
     }
     if (c6_ota_verdict_writes(want) && app_on_trial) {
         return C6_OTA_NO_ON_TRIAL;
@@ -45,7 +45,7 @@ c6_ota_verdict_t c6_ota_decide(c6_ver_t reported, c6_ver_t embedded, uint32_t tr
 
 bool c6_ota_verdict_writes(c6_ota_verdict_t v)
 {
-    return v == C6_OTA_YES_BLANK || v == C6_OTA_YES_OLDER;
+    return v == C6_OTA_YES_BLANK;
 }
 
 const char *c6_ota_verdict_name(c6_ota_verdict_t v)
@@ -53,10 +53,10 @@ const char *c6_ota_verdict_name(c6_ota_verdict_t v)
     switch (v) {
     case C6_OTA_NO_SAME: return "same version";
     case C6_OTA_NO_NEWER: return "chip is newer, not going back";
-    case C6_OTA_NO_GAVE_UP: return "older, but already tried twice";
+    case C6_OTA_NO_GAVE_UP: return "blank, but already tried twice";
     case C6_OTA_NO_NO_IMAGE: return "no embedded version known";
     case C6_OTA_YES_BLANK: return "chip reports 0.0.0 or cannot be read";
-    case C6_OTA_YES_OLDER: return "chip is older than the image";
+    case C6_OTA_NO_OLDER: return "chip is older than the image, left alone";
     case C6_OTA_NO_ON_TRIAL: return "write due, but this version is still on trial";
     }
     return "unknown";
