@@ -2,6 +2,10 @@
 
 Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helrig-box) (see [PROVENANCE.md](PROVENANCE.md)). Dates are 2026.
 
+## Unreleased
+
+- Changed: `GET /api/diag` counts cable drops properly. `pedal` has two new numbers, `attached` (arrivals on the USB port) and `gone` (departures), so one unplug and replug is one drop whether or not ToneStrand was connected, and the pedal reported twice at start-up is one arrival. `appeared` stays for older ToneStrand versions. Host-tested; not yet checked on a Box with a real unplug. Docs: `firmware/docs/diag-protocol.md`.
+
 ## 1.6.0 (28 Dec 2026): the old editor is gone, a smaller and leaner Box
 
 **What changes for a player:** nothing you use. ToneStrand connects, edits, records and updates the Box as before. The Box's firmware file is 15.6% smaller (2.88 MB against 3.41 MB, with the Wi-Fi chip image in both) and it leaves more free internal memory: the lowest free internal memory after 50 connect rounds was 121 KB on 1.5.0 and 230 KB on 1.6.0 (one Box, measured the same way). The editor session's worker threads (a 64 KB stack each) are no longer started. What goes away is the Box's own editor mode, which ToneStrand never used (details in the "Removed" bullet below). A Box on 1.5.0 takes this over Wi-Fi from ToneStrand's update window; no cable is needed (the flash layout is unchanged).

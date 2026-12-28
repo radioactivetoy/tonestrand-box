@@ -28,6 +28,7 @@ bool helix_usb_present(void);
 bool helix_usb_claimed(void);
 uint16_t helix_usb_pid(void);
 uint32_t helix_usb_enum_gen(void);
+void helix_usb_pedal_counts(uint32_t *attached, uint32_t *gone); /* arrivals and departures seen on the USB port since boot */
 void helix_usb_stats(
     uint32_t *drops,
     uint32_t *in_ok,
