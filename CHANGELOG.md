@@ -2,6 +2,10 @@
 
 Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helrig-box) (see [PROVENANCE.md](PROVENANCE.md)). Dates are 2026.
 
+## Unreleased
+
+- Fix: the Wi-Fi chip updater no longer treats one failed version read as a blank chip. It reads up to three times, a second apart; a chip that stays unreadable is still handled as blank (a first install on a blank board works), but the blank case is now written at most twice like the older-chip case (before, a blank chip was written at every start, without limit). Nothing is written while the application is still on trial after an update over Wi-Fi, because the restart after a write would roll it back; the chip is then written at the next start. Host tests for every decision. Not run on a Box.
+
 ## 1.5.0 (27 Dec 2026): updates over Wi-Fi
 
 **The first move to 1.5.0 needs the USB cable.** The Box gets a new flash layout (two app slots) and a new bootloader, so a Box on 1.4.x is installed once with the web installer or `scripts/flash.sh` (its Wi-Fi, token and pairings stay; its catalog is erased). From 1.5.0 on, ToneStrand's "Update the Box" window sends later releases over Wi-Fi.
