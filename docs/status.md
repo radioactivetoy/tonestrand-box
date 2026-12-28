@@ -42,10 +42,6 @@ Last updated 28 Dec 2026 (release 1.6.0). "Verified" means we did it on our boar
 
 Helix LT and HX Stomp tested upstream; Bluetooth MIDI with an HX Stomp, an iPad, a Mac and an Android tablet; pairing by the BOOT button; three saved Wi-Fi networks; factory reset by holding BOOT 5 s. The measurements in [dev/measurements.md](dev/measurements.md) are upstream's.
 
-## Not done yet
-
-- A release build made by GitHub Actions has not been through the pipeline yet (0.3.0 was built locally and published by hand); see [dev/releasing.md](dev/releasing.md).
-
 ## Known issues
 
 - **The pedal can stay silent after a RESET press or a crash with ToneStrand connected** ("did not answer the opening handshake"). Unplug the pedal's USB cable, wait 5 seconds, and plug it in again, or take all power off the Box and switch it on. A quick replug (under about 2 to 3 seconds) with ToneStrand connected can leave the pedal silent too; this is the same on 1.5.0. Closing ToneStrand first, updates and restarts the Box makes itself do not cause it since 1.4.2. See [troubleshooting](troubleshooting.md).
