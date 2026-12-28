@@ -9,7 +9,9 @@ Development is built locally ([build.md](build.md)). **Releases are built by Git
 3. The **Release** workflow (`.github/workflows/release.yml`) installs ESP-IDF 5.5.7 and the pinned stable Rust (1.100.0), builds the firmware and the ESP32-C6 image with `scripts/build.sh --release`, packages it with `scripts/package-web.sh`, and publishes the release with: `tonestrand-box-web-firmware-<version>.zip` (what the flasher writes), `hxbridge-p4` and `partitions.csv` (for `espflash`). The first build takes a long time (about 30 to 60 minutes, ESP-IDF is installed); later ones reuse the cache.
 4. It then starts the **Pages** workflow, which redeploys the flasher page with the firmware from the latest *full* release (pre-releases are not served by the page).
 
-"Run workflow" on the Release workflow (without a tag) only builds, and attaches the files to the run: use it to try the pipeline.
+"Run workflow" on the Release workflow (without a tag) builds, signs, checks the files and attaches them to the run as `tonestrand-box-<version>`, and stops before creating a release: use it to try the pipeline. With `testkey` set to `true` it uses the public test key and never reads the release secret.
+
+The workflow is split by what each part may do. The `firmware` job (ESP-IDF, crates, third-party actions) has a read-only token and no secret. The release key (`OTA_SIGNING_KEY`) is given to one step in `key-check` (before the long build) and one step in `sign` (which signs the image the build handed over, with `scripts/sign-update.sh`); neither builds anything or can write to the repository. Only `publish` can write (create the release, start Pages); it has no secret, checks nothing out and checks that `update.json` describes the image next to it. Third-party actions are pinned by commit.
 
 The CI build is not bit-identical to a local one, so flash and test the released file at least once.
 
