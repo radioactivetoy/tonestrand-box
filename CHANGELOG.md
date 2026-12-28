@@ -4,9 +4,9 @@ Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helr
 
 ## 1.6.0 (28 Dec 2026): the old editor is gone, a smaller and leaner Box
 
-**What changes for a player:** nothing you use. ToneStrand connects, edits, records and updates the Box as before. The Box's firmware file is 15.6% smaller (2.88 MB against 3.41 MB, with the Wi-Fi chip image in both) and it leaves more free internal memory: the lowest free internal memory after 50 connect rounds was 121 KB on 1.5.0 and 230 KB on 1.6.0 (one Box, measured the same way). The editor session's worker threads (a 64 KB stack each) are no longer started. What goes away is the Box's own editor mode, which ToneStrand never used (details in the first bullet). A Box on 1.5.0 takes this over Wi-Fi from ToneStrand's update window; no cable is needed (the flash layout is unchanged).
+**What changes for a player:** nothing you use. ToneStrand connects, edits, records and updates the Box as before. The Box's firmware file is 15.6% smaller (2.88 MB against 3.41 MB, with the Wi-Fi chip image in both) and it leaves more free internal memory: the lowest free internal memory after 50 connect rounds was 121 KB on 1.5.0 and 230 KB on 1.6.0 (one Box, measured the same way). The editor session's worker threads (a 64 KB stack each) are no longer started. What goes away is the Box's own editor mode, which ToneStrand never used (details in the "Removed" bullet below). A Box on 1.5.0 takes this over Wi-Fi from ToneStrand's update window; no cable is needed (the flash layout is unchanged).
 
-**Known issue (as in 1.5.0):** if the pedal's USB cable is plugged back in within about 2 to 3 seconds while ToneStrand is connected, the pedal can stay silent; leave the cable out for 5 seconds. See [troubleshooting](docs/troubleshooting.md).
+**Known issue (as in 1.5.0):** if the pedal's USB cable is plugged back in within about 2 to 3 seconds while ToneStrand is connected, the pedal can stay silent; leave the cable out for 5 seconds. See [troubleshooting](https://github.com/radioactivetoy/tonestrand-box/blob/main/docs/troubleshooting.md).
 
 **Not tested:** Bluetooth MIDI from a phone. Writing a blank Wi-Fi chip (the first install on a blank board): the updater's decisions are host-tested, but it has not written a chip on a Box in this version.
 
