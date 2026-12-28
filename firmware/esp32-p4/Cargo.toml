@@ -7,10 +7,6 @@ publish = false
 
 [dependencies]
 esp-idf-sys = { version = "0.38", features = ["binstart"] }
-hx-proto = { path = "../vendor/tonepush/crates/hx-proto" }
-hx-usb = { path = "../vendor/tonepush/crates/hx-usb", default-features = false }
-hx-catalog = { path = "../vendor/tonepush/crates/hx-catalog" }
-hxbridge-usb = { path = "../crates/hxbridge-usb", default-features = false }
 serde_json = "1"
 
 [build-dependencies]

@@ -22,7 +22,7 @@ commits are the ones by `radioactivetoy`. ToneRelay was imported into `firmware/
 - The idea and design of the box, the profile mechanism, the setup page's structure, the pairing-by-BOOT-button design, the guides and the measurements in `docs/`.
 - The original web flasher (our `web/index.html` is derived from it) and the artwork, which we removed (not ours to reuse, see [NOTICE.md](NOTICE.md)).
 - The case files (removed from this fork; see [hardware/README.md](hardware/README.md)), themselves an adaptation of a CC BY 4.0 model by MartinFaustMayer.
-- `firmware/vendor/tonepush`: protocol crates from [crmne/tonepush](https://github.com/crmne/tonepush) (MIT), bundled with ToneRelay.
+- `firmware/vendor/tonepush`: protocol crates from [crmne/tonepush](https://github.com/crmne/tonepush) (MIT), bundled with ToneRelay. Removed from the tree in this version (they were used only by the box's own session mode); they remain in the history.
 
 ## What we changed
 
@@ -34,6 +34,7 @@ commits are the ones by `radioactivetoy`. ToneRelay was imported into `firmware/
 - **Direct mode.** Holding BOOT for 2 to 4 seconds raises the box's own network and stops it joining Wi-Fi until restart, for editing with no router. (A press under 1.5 s still confirms pairing; upstream accepted up to 5 s.)
 - **The own network keeps its client.** While someone is connected to the box's own network, the box does not scan for saved networks in the background (a scan drops that client).
 - **Setup page:** a section to set a password for the box's own network (the firmware could, the page could not), and no scanning in direct mode.
+- **The box's own editor mode was removed** (the session in which the box itself spoke the pedal's protocol, the catalog upload, the web editor sources, the Python bridge and the Raspberry Pi files). ToneStrand is the editor; the box relays. The code remains in the history.
 - **Toolchain pin.** `firmware/esp32-p4/rust-toolchain.toml` pins `nightly-2026-07-01` so the build does not break when `nightly` moves.
 - **One repository.** ToneRelay lives in `firmware/` (no submodule, no second fork to keep in step), and the scripts and docs look there.
 - **GitHub Actions:** releases are built in the cloud on a tag, and the flasher page serves the latest release (`.github/workflows/`).

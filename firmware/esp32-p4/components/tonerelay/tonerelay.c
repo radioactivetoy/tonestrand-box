@@ -111,7 +111,6 @@ void tonerelay_start(void)
     ESP_ERROR_CHECK(err);
 
     helix_usb_start();
-    tonerelay_catalog_start();
     /* Hosted SDIO is prio 23. Give the USB host task time to debounce/enumerate
      * the already-plugged Helix before C6 traffic starts. */
     vTaskDelay(pdMS_TO_TICKS(400));

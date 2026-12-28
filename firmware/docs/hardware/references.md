@@ -8,7 +8,7 @@ Open these; do not scrape random blogs as electrical truth.
 - USB host: `esp32-p4/components/tonerelay/usb.c`
 - Hosted C6: `esp32-p4/sdkconfig.defaults`, `esp32-p4/components/tonerelay/c6_ota.c`
 - Partitions: `esp32-p4/partitions.csv`
-- Helix protocol: `docs/tonepush-floor.md`, `vendor/tonepush/`
+- Relay protocol: `docs/raw-relay-protocol.md` (the box carries the pedal's USB transfers; the editor, ToneStrand, speaks the pedal's protocol)
 
 ## Espressif
 

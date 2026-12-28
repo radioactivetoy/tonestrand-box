@@ -15,7 +15,7 @@ Start here, then read in this order:
 9. [handoff.yaml](handoff.yaml) — machine-readable copy of the same facts
 10. [references.md](references.md) — datasheets and the NANO schematic
 
-Firmware, Helix protocol, and the web GUI are **out of scope** for the KiCad work. The board must boot the current `hxbridge-p4` image without a pin-map fork.
+Firmware and the Helix protocol are **out of scope** for the KiCad work. The board must boot the current `hxbridge-p4` image without a pin-map fork.
 
 ## What this gadget is
 

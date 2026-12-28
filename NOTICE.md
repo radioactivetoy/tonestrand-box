@@ -9,7 +9,7 @@ ToneRelay. See [PROVENANCE.md](PROVENANCE.md) for who did what and what we chang
 
 The firmware in this product is [ToneRelay](https://github.com/maveric1977/ToneRelay) by Mark Peskett and maveric1977 (MIT licence, Copyright (c) 2026 the ToneRelay
 authors), built with the profile in `profile/`. ToneRelay's source is included in `firmware/`, with its licence
-file. The relay protocol the editor speaks is ToneRelay's `docs/raw-relay-protocol.md`. `firmware/vendor/tonepush` is [crmne/tonepush](https://github.com/crmne/tonepush) (MIT), bundled with ToneRelay. Our changes to ToneRelay are listed in PROVENANCE.md.
+file. The relay protocol the editor speaks is ToneRelay's `docs/raw-relay-protocol.md`. Until this version `firmware/vendor/tonepush` ([crmne/tonepush](https://github.com/crmne/tonepush), MIT) was bundled with ToneRelay; the crates are removed from the tree and remain in the git history with their licence. Our changes to ToneRelay are listed in PROVENANCE.md.
 
 ## The web flasher
 

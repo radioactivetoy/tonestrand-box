@@ -54,7 +54,6 @@ typedef struct {
     const char *ap_prefix; /* Wi-Fi setup network name (the box id is added when with_id) */
     bool with_id;
     bool setup_ap_only;    /* the setup network is up only while the box has no Wi-Fi of its own to use */
-    bool relay_only_default; /* relay-only when nothing has been saved */
     /* The front page (GET /), or NULL for the stock ToneRelay page. Returns the HTML and sets its length. */
     const char *(*setup_page)(size_t *len);
 } tonerelay_profile_t;
@@ -84,18 +83,11 @@ bool tonerelay_wifi_setup_required(void);
 bool tonerelay_wifi_ap_secured(void);
 bool tonerelay_wifi_sta_configured(void);
 bool tonerelay_wifi_sta_up(void);
-bool tonerelay_ble_up(void);
 /* How often the box lost its router since boot, the reason code of the last time (esp_wifi_types.h), and how long ago it was. */
 int tonerelay_wifi_rssi(int *channel);
 int tonerelay_wifi_ps(void);
 void tonerelay_wifi_diag(uint32_t *count, int *reason, uint32_t *secs_ago);
 
-void tonerelay_catalog_start(void);
-bool tonerelay_catalog_ready(void);
-const char *tonerelay_catalog_name_ok(const char *name);
-int tonerelay_catalog_put(const char *name, const uint8_t *data, size_t len);
-FILE *tonerelay_catalog_open_put(const char *name);
-int tonerelay_catalog_status_json(char *buf, size_t len);
 
 void tonerelay_http_start(void);
 
@@ -120,11 +112,9 @@ void tonerelay_audcap_session_ended(void); /* relay.c: a client has gone and the
 
 /* Raw relay (docs/raw-relay-protocol.md). While relay-only is on, the box opens no session of its own. */
 void tonerelay_relay_start(void);
-bool tonerelay_relay_only(void);
 bool tonerelay_relay_pairing_open(void); /* a pairing window is open (a press of BOOT then confirms it, however long it is held, up to 5 s) */
 void tonerelay_relay_pair_press(void); /* a short press of BOOT (under 1.5 s): confirms an open pairing window (see relay.c) */
 void tonerelay_relay_token(char *out, size_t cap); /* the box's token (32 hex characters); see relay.c */
-void tonerelay_ble_start(void);
 
 /* BLE MIDI input (CONFIG_TONERELAY_BLE_MIDI; without it these do nothing). MIDI bytes written by a phone or DAW reach the sink, which
  * logs them until a destination is set. */

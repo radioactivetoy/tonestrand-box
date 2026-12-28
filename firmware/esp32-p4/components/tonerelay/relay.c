@@ -3,9 +3,8 @@
  * pedal, without interpreting them. See docs/raw-relay-protocol.md (draft v0).
  *
  * Prototype limits, all deliberate: no stale_session handling, and a failed upgrade is
- * reported with an `error` text frame and a close instead of HTTP 409. The mode is turned on with
- * POST /api/relay {"on":true}, which fails with 409 while the box's own session holds the pedal:
- * turn it on BEFORE attaching the pedal.
+ * reported with an `error` text frame and a close instead of HTTP 409. The box is always a relay
+ * (POST /api/relay {"on":false} is refused).
  */
 #include "tonerelay.h"
 #include "sdkconfig.h"
@@ -29,7 +28,7 @@
 
 #define TAG "tr_relay"
 #define NVS_NS "tonerelay"
-#define NVS_KEY "relay_only"
+#define NVS_KEY_LEGACY "relay_only" /* an older version let the pedal belong to the box itself; the setting is gone and the key is erased */
 #define RAW_OUT_MAX 4096
 #define RAW_IN_MAX 4096
 #define IN_MPS 512
@@ -45,7 +44,6 @@
 #define TOKEN_LEN 32
 #define NVS_TOKEN_KEY "token"
 
-static volatile bool s_relay_only;
 static char s_token[TOKEN_LEN + 1];
 static SemaphoreHandle_t s_mu;      /* guards the client fields below */
 static SemaphoreHandle_t s_send_mu; /* one frame on the socket at a time */
@@ -80,33 +78,20 @@ static void crumb(uint32_t id)
     s_cr_n++;
 }
 
-bool tonerelay_relay_only(void)
-{
-    return s_relay_only;
-}
 
-static void nvs_save(bool on)
+/* The box is always a relay: the pedal belongs to the app. A box that still has "relay_only" = 0 saved from an older version ends up in relay
+ * mode like every other (the key is ignored and erased, once). */
+static void nvs_forget_legacy_relay_setting(void)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
         return;
     }
-    nvs_set_u8(h, NVS_KEY, on ? 1 : 0);
-    nvs_commit(h);
-    nvs_close(h);
-}
-
-static void nvs_load(void)
-{
-    nvs_handle_t h;
-    uint8_t v = tonerelay_profile()->relay_only_default ? 1 : 0; /* until someone changes it */
-    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
-        if (nvs_get_u8(h, NVS_KEY, &v) != ESP_OK) {
-            v = tonerelay_profile()->relay_only_default ? 1 : 0;
-        }
-        nvs_close(h);
+    if (nvs_erase_key(h, NVS_KEY_LEGACY) == ESP_OK) {
+        nvs_commit(h);
+        ESP_LOGI(TAG, "an old relay_only setting was erased: the box is always a relay now");
     }
-    s_relay_only = v != 0;
+    nvs_close(h);
 }
 
 static void token_init(void)
@@ -179,7 +164,7 @@ void tonerelay_relay_start(void)
     s_mu = xSemaphoreCreateMutex();
     s_send_mu = xSemaphoreCreateMutex();
     s_task_done = xSemaphoreCreateBinary();
-    nvs_load();
+    nvs_forget_legacy_relay_setting();
     token_init();
     s_boot_reason = (int)esp_reset_reason();
     if (s_cr_magic == CR_MAGIC) {
@@ -191,7 +176,7 @@ void tonerelay_relay_start(void)
     }
     memset(s_cr, 0, sizeof(s_cr));
     s_cr_n = 0;
-    ESP_LOGI(TAG, "relay-only is %s, reset reason %d", s_relay_only ? "ON" : "off", s_boot_reason);
+    ESP_LOGI(TAG, "reset reason %d", s_boot_reason);
     if (s_prev_n > 0) {
         char list[CRUMBS * 4 + 1];
         size_t o = 0;
@@ -409,9 +394,6 @@ static esp_err_t raw_post_handshake(httpd_req_t *req)
         if (!token_ok(req)) {
             return refuse(req, "unauthorized");
         }
-        if (!s_relay_only) {
-            return refuse(req, "relay_unavailable");
-        }
         if (s_refuse_new) {
             s_refused++;
             return refuse(req, "restarting");
@@ -621,16 +603,9 @@ static esp_err_t relay_api(httpd_req_t *req)
         if (on < 0) {
             return json_reply(req, "400 Bad Request", "{\"ok\":false,\"error\":\"bad_request\"}");
         }
-        if (on && !s_relay_only && helix_usb_claimed()) {
-            /* The box's own session holds the pedal: relay mode would take it over without a session close, which can wedge the pedal. */
-            return json_reply(req, "409 Conflict", "{\"ok\":false,\"error\":\"busy\"}");
-        }
-        if ((on != 0) != s_relay_only) {
-            s_relay_only = on != 0;
-            nvs_save(s_relay_only);
-            if (!s_relay_only && s_active) {
-                httpd_sess_trigger_close(s_hd, s_fd);
-            }
+        if (!on) {
+            /* The box has no mode of its own for the pedal any more: it is a relay or nothing. */
+            return json_reply(req, "409 Conflict", "{\"ok\":false,\"error\":\"relay_only\"}");
         }
     }
     char product[48], serial[48], pe[48], se[48];
@@ -643,7 +618,7 @@ static esp_err_t relay_api(httpd_req_t *req)
     snprintf(out, sizeof(out),
              "{\"ok\":true,\"relay_only\":%s,\"client\":%s,\"proto\":%d,\"profile\":\"%s\",\"auth\":\"bearer\",\"id\":\"%s\",\"direct\":%s,\"diag\":1,\"update\":1,\"fw\":\"%s\","
              "\"pedal\":{\"present\":%s,\"pid\":\"0x%04x\",\"vid\":\"0x0e41\",\"product\":\"%s\",\"serial\":\"%s\"}" AUDIO_CAP "}",
-             s_relay_only ? "true" : "false", s_active ? "true" : "false", PROTO, tonerelay_profile()->name, id, tonerelay_wifi_direct() ? "true" : "false", tonerelay_ota_version(),
+             "true", s_active ? "true" : "false", PROTO, tonerelay_profile()->name, id, tonerelay_wifi_direct() ? "true" : "false", tonerelay_ota_version(),
              helix_usb_present() ? "true" : "false", (unsigned)helix_usb_pid(), pe, se);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, out);

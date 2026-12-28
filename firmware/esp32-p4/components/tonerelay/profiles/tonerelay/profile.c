@@ -9,6 +9,5 @@ const tonerelay_profile_t TONERELAY_PROFILE = {
     .ap_prefix = "ToneRelay",
     .with_id = false,
     .setup_ap_only = false,
-    .relay_only_default = false,
     .setup_page = NULL,
 };

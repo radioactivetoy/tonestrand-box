@@ -8,7 +8,7 @@ Hardware: ESP32-P4 (USB host, application) plus ESP32-C6 (Wi-Fi/Bluetooth over S
 
 | Path | What it is |
 |---|---|
-| `firmware/` | ToneRelay (MIT), imported with its history, carrying our fixes: `esp32-p4/` is the P4 firmware, `esp32-p4/components/tonerelay/midi_ble.c` the Bluetooth MIDI module, `vendor/tonepush` the Helix protocol crates. |
+| `firmware/` | ToneRelay (MIT), imported with its history, carrying our fixes: `esp32-p4/` is the P4 firmware, `esp32-p4/components/tonerelay/midi_ble.c` the Bluetooth MIDI module. A small Rust part (`esp32-p4/src/main.rs`) answers `/api/cmd` and `/ws` (`ping`, `info`, the Wi-Fi setup operations and the token gate). |
 | `firmware/esp32-p4/components/tonerelay/audcap.c` | Recording of the pedal's USB audio and the `/api/audio/*` calls (1.4.0; protocol in `firmware/docs/audio-capture-protocol.md`, bench tests in [audio-test](audio-test.md)). Built in by `sdkconfig.audio.defaults`; nothing runs until a client asks. |
 | `profile/profile.c` | The box's names and defaults. |
 | `profile/setup.html` | The setup and status page the box serves (no network requests, wordmark inline). |
