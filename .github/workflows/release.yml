@@ -3,7 +3,14 @@
 #
 #   git tag v0.4.0 && git push origin v0.4.0     builds, publishes the release (a tag with a dash, such as v0.4.0-rc1, is a pre-release)
 #                                                and then redeploys the flasher page, which serves the latest full release
-#   "Run workflow" (workflow_dispatch)           builds only; the files are attached to the run
+#   "Run workflow" (workflow_dispatch)           builds, signs and runs the publish job up to (not including) creating the release;
+#                                                the files are attached to the run as tonestrand-box-<version>
+#
+# Who can do what: the build code (cargo build scripts, ESP-IDF, third-party actions) runs in the "firmware" job, which has a read-only
+# token and no secret. The release key (secret OTA_SIGNING_KEY) is only handed to two single steps in two small jobs that build
+# nothing: "key-check" (before the long build: is it the private half of ota_pubkey.pem?) and "sign" (signs the image the firmware job
+# handed over). Only "publish" can write to the repository (create the release, start the Pages workflow); it has no secret, checks
+# nothing out and runs no project or dependency code. Third-party actions are pinned by commit (the comment is the tag).
 name: Release
 
 on:
@@ -22,61 +29,83 @@ on:
         required: false
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 jobs:
   host-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Firmware tests on the PC
         run: |
           sudo apt-get update && sudo apt-get install -y libmbedtls-dev
           scripts/host-tests.sh
 
-  firmware:
-    needs: host-test
+  # Checked before the long build, so a wrong secret stops the run in a minute. The secret is only in the environment of the one
+  # step that reads it; the job builds nothing and writes nothing.
+  key-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      IDF_VERSION: v5.5.7
+    outputs:
+      mode: ${{ steps.key.outputs.mode }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Version
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V="${{ github.event.inputs.version }}"; [[ -n "$V" ]] || V="0.0.0-ci.${GITHUB_SHA::7}"; fi
-          echo "BOX_VERSION=$V" >> "$GITHUB_ENV"
-          if [[ -n "${{ github.event.inputs.broken }}" ]]; then
-            [[ "$GITHUB_REF" != refs/tags/v* ]] || { echo "A release cannot be built broken." >&2; exit 1; }
-            echo "BOX_OTA_BROKEN=${{ github.event.inputs.broken }}" >> "$GITHUB_ENV"
-          fi
-          echo "Version: $V"
-
-      - name: Update signing key (checked before the long build)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Update signing key
+        id: key
         env:
-          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+          # Not even handed to the step for a bench run with the public test key.
+          OTA_SIGNING_KEY: ${{ github.event.inputs.testkey != 'true' && secrets.OTA_SIGNING_KEY || '' }}
           TESTKEY: ${{ github.event.inputs.testkey }}
         run: |
           PUB=firmware/esp32-p4/components/tonerelay/ota_pubkey.pem
           if [[ "$TESTKEY" == "true" ]]; then
             [[ "$GITHUB_REF" != refs/tags/v* ]] || { echo "A release cannot be built with the test key." >&2; exit 1; }
-            cp firmware/esp32-p4/ota/test-pubkey.pem "$PUB"
-            echo "OTA_KEY_MODE=test" >> "$GITHUB_ENV"
+            echo "mode=test" >> "$GITHUB_OUTPUT"
             echo "::warning::Built with the public TEST update key: for the bench only."
           else
             if cmp -s "$PUB" firmware/esp32-p4/ota/test-pubkey.pem; then echo "ota_pubkey.pem is the public test key: not a release key." >&2; exit 1; fi
             [[ -n "$OTA_SIGNING_KEY" ]] || { echo "The release key (secret OTA_SIGNING_KEY) is not set." >&2; exit 1; }
             # The secret may have Windows line endings (set from PowerShell); the key itself is never printed.
-            umask 077; printf '%s\n' "$OTA_SIGNING_KEY" | tr -d '\r' > "$RUNNER_TEMP/ota-key.pem"
+            umask 077; trap 'rm -f "$RUNNER_TEMP/ota-key.pem"' EXIT
+            printf '%s\n' "$OTA_SIGNING_KEY" | tr -d '\r' > "$RUNNER_TEMP/ota-key.pem"
             if ! diff -q <(openssl pkey -in "$RUNNER_TEMP/ota-key.pem" -pubout 2>/dev/null) "$PUB" >/dev/null; then
-              rm -f "$RUNNER_TEMP/ota-key.pem"
               echo "The secret OTA_SIGNING_KEY is not the private half of ota_pubkey.pem (or is not a key): stopping before the build." >&2; exit 1
             fi
-            rm -f "$RUNNER_TEMP/ota-key.pem"
-            echo "OTA_KEY_MODE=release" >> "$GITHUB_ENV"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
           fi
+
+  # Builds. Read-only token, no secret: this job runs everything that comes from outside (ESP-IDF, crates, actions).
+  firmware:
+    needs: [host-test, key-check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      IDF_VERSION: v5.5.7
+      OTA_KEY_MODE: ${{ needs.key-check.outputs.mode }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_BROKEN: ${{ github.event.inputs.broken }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V="$INPUT_VERSION"; [[ -n "$V" ]] || V="0.0.0-ci.${GITHUB_SHA::7}"; fi
+          echo "BOX_VERSION=$V" >> "$GITHUB_ENV"
+          if [[ -n "$INPUT_BROKEN" ]]; then
+            [[ "$GITHUB_REF" != refs/tags/v* ]] || { echo "A release cannot be built broken." >&2; exit 1; }
+            echo "BOX_OTA_BROKEN=$INPUT_BROKEN" >> "$GITHUB_ENV"
+          fi
+          echo "Version: $V"
+
+      - name: Public test update key (bench only)
+        if: env.OTA_KEY_MODE == 'test'
+        run: cp firmware/esp32-p4/ota/test-pubkey.pem firmware/esp32-p4/components/tonerelay/ota_pubkey.pem
 
       - name: Packages
         run: |
@@ -84,7 +113,7 @@ jobs:
           sudo apt-get install -y git wget flex bison gperf python3 python3-venv cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0 clang libclang-dev zip
 
       - name: Cache ESP-IDF
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/esp
@@ -105,7 +134,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Cache cargo tools
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cargo/bin
           key: cargo-tools-ldproxy-espflash-4.7.0
@@ -151,36 +180,138 @@ jobs:
           cp firmware/esp32-p4/target/riscv32imafc-esp-espidf/release/hxbridge-p4 firmware/esp32-p4/partitions.csv out/
           cp web/firmware/bootloader.bin out/ # for espflash (--bootloader): the one that can go back after a failed update over Wi-Fi
           ls -l out
+          # What the "sign" job needs, and nothing else: the image, the public key this build contains and the version.
+          mkdir signing-input
+          cp web/firmware/app.bin firmware/esp32-p4/components/tonerelay/ota_pubkey.pem signing-input/
+          echo "$BOX_VERSION" > signing-input/version.txt
+          # The release notes (an awk over CHANGELOG.md), made here and handed on as a file.
+          scripts/release-notes.sh "$BOX_VERSION" > notes.md
 
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-files-build
+          path: out/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signing-input
+          path: signing-input/*
+          if-no-files-found: error
+
+  # Signs the image the firmware job built. Builds nothing and writes nothing to the repository: it checks out the tagged commit for
+  # scripts/sign-update.sh (project code from the commit, not from a build) and hands the secret to that one step.
+  sign:
+    needs: [key-check, firmware]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signing-input
+          path: signing-input
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-files-build
+          path: build-files
       - name: Sign the update for Boxes already running (updates over Wi-Fi)
         env:
-          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+          OTA_KEY_MODE: ${{ needs.key-check.outputs.mode }}
+          OTA_SIGNING_KEY: ${{ needs.key-check.outputs.mode == 'release' && secrets.OTA_SIGNING_KEY || '' }}
         run: |
+          set -euo pipefail
+          PUB=firmware/esp32-p4/components/tonerelay/ota_pubkey.pem
+          BOX_VERSION="$(cat signing-input/version.txt)"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF_NAME#v}" != "$BOX_VERSION" ]]; then
+            echo "The tag $GITHUB_REF_NAME does not match the built version $BOX_VERSION" >&2; exit 1
+          fi
           if [[ "$OTA_KEY_MODE" == "test" ]]; then
             KEY=firmware/esp32-p4/ota/test-signing-key.pem
+            cp signing-input/ota_pubkey.pem "$PUB"
           else
-            KEY="$RUNNER_TEMP/ota-key.pem"; umask 077; printf '%s\n' "$OTA_SIGNING_KEY" | tr -d '\r' > "$KEY"
+            # The build must contain the public key of the commit (and not the test key); sign-update.sh then checks the signature against it.
+            cmp "$PUB" signing-input/ota_pubkey.pem || { echo "The build was made with another ota_pubkey.pem than this commit's." >&2; exit 1; }
+            KEY="$RUNNER_TEMP/ota-key.pem"; umask 077; trap 'rm -f "$RUNNER_TEMP/ota-key.pem"' EXIT
+            printf '%s\n' "$OTA_SIGNING_KEY" | tr -d '\r' > "$KEY"
           fi
-          scripts/sign-update.sh web/firmware/app.bin "$KEY" "$BOX_VERSION" out
-          rm -f "$RUNNER_TEMP/ota-key.pem"
-          ls -l out
+          scripts/sign-update.sh signing-input/app.bin "$KEY" "$BOX_VERSION" signed
+          # The image that was signed is the one inside the zip the flasher writes.
+          unzip -p "build-files/tonestrand-box-web-firmware-$BOX_VERSION.zip" app.bin | cmp - "signed/tonestrand-box-app-$BOX_VERSION.bin"
+          ls -l signed
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-files-signed
+          path: signed/*
+          if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+  # The only job that can write to the repository. It has no secret, checks nothing out and runs no project or dependency code.
+  # On a run by hand it stops before creating the release and keeps the files as the run's artifact.
+  publish:
+    needs: [sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write # to start the Pages workflow below
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Check the files
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          cd dist
+          zips=(tonestrand-box-web-firmware-*.zip)
+          [ "${#zips[@]}" -eq 1 ] || { echo "Expected exactly one web firmware zip, found ${#zips[@]}." >&2; exit 1; }
+          V="${zips[0]#tonestrand-box-web-firmware-}"; V="${V%.zip}"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF_NAME#v}" != "$V" ]]; then echo "The tag $GITHUB_REF_NAME does not match the built version $V" >&2; exit 1; fi
+          for f in hxbridge-p4 partitions.csv bootloader.bin update.json "tonestrand-box-app-$V.bin" notes.md; do [ -s "$f" ] || { echo "Missing or empty: $f" >&2; exit 1; }; done
+          # update.json must describe exactly the file next to it (the Box checks the signature, ToneStrand checks these too).
+          python3 -I - "$V" <<'PY'
+          import hashlib, json, os, sys
+          v = sys.argv[1]
+          u = json.load(open("update.json"))
+          f = "tonestrand-box-app-%s.bin" % v
+          d = open(f, "rb").read()
+          ok = (u["version"] == v and u["file"] == f and u["size"] == len(d) == os.path.getsize(f)
+                and u["sha256"] == hashlib.sha256(d).hexdigest() and len(bytes.fromhex(u["signature"])) > 0)
+          sys.exit(0 if ok else "update.json does not match " + f)
+          PY
+          mv notes.md "$RUNNER_TEMP/notes.md"
+          echo "BOX_VERSION=$V" >> "$GITHUB_ENV"
+          ls -l
+      - name: Keep the files as the run's artifact (run by hand)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          echo "Run by hand, no release is created. A tag would publish the files in dist/ as ToneStrand Box $BOX_VERSION and start the Pages workflow."
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: tonestrand-box-${{ env.BOX_VERSION }}
-          path: out/*
-
+          path: dist/*
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         run: |
-          PRE=""; [[ "$BOX_VERSION" == *-* ]] && PRE="--prerelease"
+          set -euo pipefail
+          PRE=(); [[ "$BOX_VERSION" == *-* ]] && PRE=(--prerelease)
+          # A draft left behind by an earlier failed run is replaced; a published release only gets its files replaced (as before).
+          if gh release view "$GITHUB_REF_NAME" --json isDraft -q .isDraft 2>/dev/null | grep -qx true; then gh release delete "$GITHUB_REF_NAME" --yes; fi
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" out/* --clobber
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
-            scripts/release-notes.sh "$BOX_VERSION" > "$RUNNER_TEMP/notes.md"
-            gh release create "$GITHUB_REF_NAME" out/* $PRE --title "ToneStrand Box $BOX_VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag "${PRE[@]}" --title "ToneStrand Box $BOX_VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release edit "$GITHUB_REF_NAME" --draft=false
           fi
           # A release made with the workflow's own token does not start other workflows, so ask for the page to be redeployed.
           gh workflow run pages.yml
