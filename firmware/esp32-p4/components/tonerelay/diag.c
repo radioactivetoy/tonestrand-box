@@ -40,6 +40,7 @@ static esp_err_t diag_api(httpd_req_t *req)
     d.pedal_present = helix_usb_present();
     d.pedal_claimed = helix_usb_claimed();
     d.usb_enum_gen = helix_usb_enum_gen();
+    helix_usb_pedal_counts(&d.usb_attached, &d.usb_gone);
     uint32_t in_ok, tx_ok, parked, queued;
     int32_t last_n, last_st;
     helix_usb_stats(&d.usb_drops, &in_ok, &tx_ok, &last_n, &last_st, &parked, &queued);

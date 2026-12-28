@@ -1,4 +1,5 @@
 #include "tonerelay.h"
+#include "diag_core.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -44,6 +45,8 @@ static uint8_t s_addr;
 static uint16_t s_pid;
 static bool s_present;
 static uint32_t s_enum_gen;
+static pedal_count_t s_count;
+static int64_t s_start_us; /* when the start-up list was read: the host announces the same pedal once more about then */
 static bool s_open;
 static bool s_closing;
 static bool s_ignore_gone;
@@ -129,6 +132,7 @@ static void note_hx(usb_device_handle_t dev, uint8_t addr)
         usb_host_device_close(s_client, dev);
         return;
     }
+    pedal_count_attach(&s_count, s_present && s_addr == addr, s_start_us != 0 && (esp_timer_get_time() - s_start_us) < 3000000);
     s_addr = addr;
     s_pid = desc->idProduct;
     s_present = true;
@@ -297,6 +301,7 @@ static void client_event(const usb_host_client_event_msg_t *msg, void *arg)
             return;
         }
         ESP_LOGW(TAG, "HX device gone");
+        pedal_count_gone(&s_count, s_present);
         s_present = false;
         s_open = false;
         s_enum_gen++;
@@ -328,6 +333,7 @@ static void refresh_present(void)
         return;
     }
     ESP_LOGW(TAG, "HX device gone (found missing from the USB list while idle)");
+    pedal_count_gone(&s_count, s_present);
     s_present = false;
     s_enum_gen++;
 }
@@ -540,6 +546,7 @@ int helix_usb_start(void)
     }
     xTaskCreatePinnedToCore(client_task, "usb_cli", 4096, NULL, USB_CLI_PRIO, NULL, 0);
     vTaskDelay(pdMS_TO_TICKS(50));
+    s_start_us = esp_timer_get_time();
     adopt_present();
     ESP_LOGI(TAG, "USB host started");
     return 0;
@@ -853,6 +860,12 @@ uint16_t helix_usb_pid(void)
 uint32_t helix_usb_enum_gen(void)
 {
     return s_enum_gen;
+}
+
+void helix_usb_pedal_counts(uint32_t *attached, uint32_t *gone)
+{
+    *attached = s_count.attached;
+    *gone = s_count.gone;
 }
 
 void helix_usb_stats(

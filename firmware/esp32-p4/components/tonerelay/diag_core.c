@@ -37,6 +37,24 @@ bool diag_reset_unexpected(int code)
     }
 }
 
+void pedal_count_attach(pedal_count_t *c, bool same_device_known, bool in_startup_window)
+{
+    if (same_device_known) {
+        if (in_startup_window) {
+            return;
+        }
+        c->gone++;
+    }
+    c->attached++;
+}
+
+void pedal_count_gone(pedal_count_t *c, bool was_present)
+{
+    if (was_present) {
+        c->gone++;
+    }
+}
+
 int diag_json(char *out, size_t cap, const diag_in_t *in, const char *extra)
 {
     if (cap == 0) {
@@ -47,13 +65,13 @@ int diag_json(char *out, size_t cap, const diag_in_t *in, const char *extra)
                      "\"reset\":{\"code\":%d,\"name\":\"%s\",\"unexpected\":%s},"
                      "\"wifi\":{\"joined\":%s,\"rssi\":%d,\"channel\":%d,\"disconnects\":%lu,\"last_reason\":%d,\"last_s_ago\":%lu},"
                      "\"memory\":{\"internal_free\":%lu,\"internal_min\":%lu,\"psram_free\":%lu},"
-                     "\"pedal\":{\"present\":%s,\"claimed\":%s,\"appeared\":%lu,\"usb_drops\":%lu}%s%s}",
+                     "\"pedal\":{\"present\":%s,\"claimed\":%s,\"appeared\":%lu,\"attached\":%lu,\"gone\":%lu,\"usb_drops\":%lu}%s%s}",
                      in->built ? in->built : "", (unsigned long)in->uptime_s, (unsigned long)in->boot_id, in->reset_code,
                      diag_reset_name(in->reset_code), diag_reset_unexpected(in->reset_code) ? "true" : "false", in->sta_up ? "true" : "false",
                      in->rssi, in->channel, (unsigned long)in->wifi_disconnects, in->wifi_last_reason, (unsigned long)in->wifi_last_s_ago,
                      (unsigned long)in->heap_free, (unsigned long)in->heap_min, (unsigned long)in->psram_free,
                      in->pedal_present ? "true" : "false", in->pedal_claimed ? "true" : "false", (unsigned long)in->usb_enum_gen,
-                     (unsigned long)in->usb_drops, extra && extra[0] ? "," : "", extra && extra[0] ? extra : "");
+                     (unsigned long)in->usb_attached, (unsigned long)in->usb_gone, (unsigned long)in->usb_drops, extra && extra[0] ? "," : "", extra && extra[0] ? extra : "");
     if (n < 0) {
         return 0;
     }
