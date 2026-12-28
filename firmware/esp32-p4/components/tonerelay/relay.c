@@ -681,6 +681,11 @@ static bool ble_midi_save(bool on)
     return ok;
 }
 
+/* The check that closes the pedal's session (tonerelay_audcap_prepare_restart -> run_probe: a 512-byte buffer, the USB calls, the log line) panicked in
+ * a 3072-byte task ("Stack protection fault", 3056 usable bytes). The same chain runs in the tidy task and the reset button task, both 6144 bytes, which
+ * is what this task gets (the tasks that call it with 8192 are the audio bench restart). */
+#define BLE_RST_STACK 6144
+
 static void ble_restart_task(void *arg)
 {
     (void)arg;
@@ -735,7 +740,7 @@ static esp_err_t ble_api(httpd_req_t *req)
                 return json_reply(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"save_failed\"}");
             }
             enabled = on != 0;
-            restarting = xTaskCreate(ble_restart_task, "ble_rst", 3072, NULL, 5, NULL) == pdPASS;
+            restarting = xTaskCreate(ble_restart_task, "ble_rst", BLE_RST_STACK, NULL, 5, NULL) == pdPASS;
         }
     }
     char out[120];

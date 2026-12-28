@@ -4,7 +4,7 @@ Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helr
 
 ## Unreleased
 
-- Fix: switching Bluetooth MIDI on or off (the restart the Box starts itself) now closes the pedal's session first, like every other restart (update, reset button, failed trial). Before, the app could disconnect and switch Bluetooth within 0.1 s, so the restart could land in the middle of the check that closes the previous session. Not tested on a Box.
+- Fix: switching Bluetooth MIDI on or off (the restart the Box starts itself) now closes the pedal's session first, like every other restart (update, reset button, failed trial). Before, the app could disconnect and switch Bluetooth within 0.1 s, so the restart could land in the middle of the check that closes the previous session. The task that does the restart had 3072 bytes of stack and overflowed in that check (a "Stack protection fault" seen on a Box, 3056 usable bytes); it now has 6144, the same as the task that runs the same check after a client leaves. The two update tasks that call the same check (the restart after an update and the trial before a rollback) went from 4096 to 6144 bytes for the same reason. Not tested on a Box.
 - Docs: the host version of the Wi-Fi chip software is 2.12.13 in `docs/dev/c6-coprocessor.md` (it said 2.12.0), and `docs/dev/ota.md` now says when the app writes the Wi-Fi chip.
 - The Bluetooth MIDI parser's host test (`test/blemidi_test.c`) now runs in `scripts/host-tests.sh`, so CI runs it; it was never wired in.
 

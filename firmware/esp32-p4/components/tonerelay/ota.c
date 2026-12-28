@@ -351,7 +351,7 @@ static esp_err_t update_post(httpd_req_t *req)
     save_trial_note(""); /* so that a later note belongs to this update (see the start-up fault check in tonerelay_ota_start) */
     s_restarting = true;
     ret = reply(req, "200 OK", "{\"ok\":true,\"restarting\":true}");
-    xTaskCreate(restart_task, "ota_restart", 4096, NULL, 5, NULL);
+    xTaskCreate(restart_task, "ota_restart", 6144, NULL, 5, NULL); /* runs the pedal-session close first: as big as the tidy task, which runs the same check */
 
 done:
     if (oh_open) {
@@ -619,6 +619,6 @@ void tonerelay_ota_start(void)
         save_trial_note(started);
         ESP_LOGW(TAG, "%s is a new version on trial: it confirms itself after %d s if it stays healthy, or the Box goes back to the old one",
                  tonerelay_ota_version(), OTA_CONFIRM_AFTER_S);
-        xTaskCreate(trial_task, "ota_trial", 4096, sta_was_up ? (void *)1 : NULL, 3, NULL);
+        xTaskCreate(trial_task, "ota_trial", 6144, sta_was_up ? (void *)1 : NULL, 3, NULL); /* calls the pedal-session close before a rollback: as big as the tidy task */
     }
 }
