@@ -8,6 +8,7 @@
 #include "esp_hosted_api_types.h"
 #include "esp_hosted_ota.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -56,8 +57,19 @@ extern const uint8_t network_adapter_bin_end[] asm("_binary_network_adapter_bin_
 
 void tonerelay_c6_sync(void)
 {
+    /* One failed read must not look like a blank chip: ask up to three times, a second apart (the chip may still be starting). A chip that
+     * stays unreadable counts as blank, as on a first install, but is written at most twice (c6_ota_decide). */
     esp_hosted_coprocessor_fwver_t ver = {0};
-    int rc = esp_hosted_get_coprocessor_fwversion(&ver);
+    int rc = ESP_FAIL;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        memset(&ver, 0, sizeof(ver));
+        rc = esp_hosted_get_coprocessor_fwversion(&ver);
+        if (rc == ESP_OK) {
+            break;
+        }
+        ESP_LOGW(TAG, "C6 version unread (%d), try %d of 3", rc, attempt + 1);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
     c6_ver_t reported = {0, 0, 0};
     if (rc == ESP_OK) {
         reported.major = ver.major1;
@@ -65,11 +77,15 @@ void tonerelay_c6_sync(void)
         reported.patch = ver.patch1;
         ESP_LOGI(TAG, "C6 firmware %lu.%lu.%lu", (unsigned long)reported.major, (unsigned long)reported.minor, (unsigned long)reported.patch);
     } else {
-        ESP_LOGW(TAG, "C6 version unread (%d); treating as 0.0.0", rc);
+        ESP_LOGW(TAG, "C6 version unreadable after 3 tries; treating as 0.0.0 (blank)");
     }
     c6_ver_t embedded = {TONERELAY_C6_IMAGE_MAJOR, TONERELAY_C6_IMAGE_MINOR, TONERELAY_C6_IMAGE_PATCH};
+    /* A new application installed over Wi-Fi is on trial until it confirms itself; the restart after a write would roll it back. */
+    esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    bool on_trial = run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY;
     uint32_t tries = tries_get(reported);
-    c6_ota_verdict_t verdict = c6_ota_decide(reported, embedded, tries);
+    c6_ota_verdict_t verdict = c6_ota_decide(reported, embedded, tries, on_trial);
     ESP_LOGI(TAG, "C6 image %lu.%lu.%lu embedded, %u earlier tries: %s", (unsigned long)embedded.major, (unsigned long)embedded.minor,
              (unsigned long)embedded.patch, (unsigned)tries, c6_ota_verdict_name(verdict));
     if (!c6_ota_verdict_writes(verdict)) {
