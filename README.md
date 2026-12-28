@@ -14,7 +14,7 @@ app such as OnSong changing presets on the pedal) is built in but **off by defau
 Hardware: a [Waveshare ESP32-P4-NANO](https://www.waveshare.com/esp32-p4-nano.htm?sku=29026) (an ESP32-P4 that talks to the pedal over USB-A, plus an ESP32-C6
 that does Wi-Fi and Bluetooth).
 
-**Latest release: [1.5.0](https://github.com/radioactivetoy/tonestrand-box/releases/latest)** (updates over Wi-Fi; the first move to 1.5.0 needs the USB cable; 1.4.2: the Box closes the pedal's editing session, so a restart no longer leaves the pedal silent; 1.4.1: the Wi-Fi settings need the token; 1.4.0 added recording the pedal's audio for ToneStrand's assistant: [see Listening](#listening-the-pedals-audio-since-140)). Install it from your browser at
+**Latest release: [1.6.0](https://github.com/radioactivetoy/tonestrand-box/releases/latest)** (the Box's own editor mode is gone and the firmware is 15.6% smaller; a Box on 1.5.0 takes it over Wi-Fi; 1.5.0: updates over Wi-Fi, the first move to 1.5.0 needs the USB cable; 1.4.2: the Box closes the pedal's editing session, so a restart no longer leaves the pedal silent; 1.4.1: the Wi-Fi settings need the token; 1.4.0 added recording the pedal's audio for ToneStrand's assistant: [see Listening](#listening-the-pedals-audio-since-140)). Install it from your browser at
 **https://radioactivetoy.github.io/tonestrand-box/** (desktop Chrome or Edge, about 2 minutes), or with `espflash` ([flashing](docs/flashing.md)).
 
 ## What is different from the Helrig Box
