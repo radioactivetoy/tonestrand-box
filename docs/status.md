@@ -1,6 +1,6 @@
 # Status: what is tested and what is not
 
-Last updated 28 Dec 2026 (release 1.6.0). "Verified" means we did it on our board (one Waveshare ESP32-P4-NANO). "Inherited" means the Helrig Box project reports it and we have not repeated it on this fork.
+Last updated 28 Dec 2026 (release 1.6.1). "Verified" means we did it on our board (one Waveshare ESP32-P4-NANO). "Inherited" means the Helrig Box project reports it and we have not repeated it on this fork.
 
 ## Verified on this fork
 
@@ -29,6 +29,7 @@ Last updated 28 Dec 2026 (release 1.6.0). "Verified" means we did it on our boar
 | Build 1.5.0-rc1 (27 Dec 2026, main `cec4555`, signed with the release key, cable install, one Box with an HX Stomp and ToneStrand) | Passed: the cable install, the token checks, hello 5 of 5, 10 of 10 reopens at 0 s, a write followed by a reopen, 6 load rounds, no USB drops. **Failed:** one new session 15 s after a write got no channel confirmation; the Box was then reset 5 times from a few seconds later on, and the pedal no longer answered the editing handshake until it was switched off and on. It is not known whether this is new in 1.5.0 or the known restart-during-a-connection issue. A first fix is being tested and would follow as 1.5.1. |
 | Release 1.5.0 over Wi-Fi (27 Dec 2026, published release signed with the release key, one Box on 1.5.0-rc1, ToneStrand 1.3.0's update window) | The Box took the published 1.5.0 over Wi-Fi: slot `ota_1`, state valid, `last_trial` "1.5.0: confirmed after 46s" (so `last_trial` shows the result without a restart). First update with the release key and the app's window against a real Box. Not tested: the router switched off during an update, another Box. |
 | Release 1.6.0 (28 Dec 2026, the finished image signed with the release key and sent over Wi-Fi from the published 1.5.0; one Box with an HX Stomp, ToneStrand 1.4.1) | Confirmed after 47 s. The log shows the Wi-Fi chip (2.12.13) left alone (`C6 image 2.12.13 embedded, 0 earlier tries: same version`, no write). 50 of 50 connect rounds, a slot read and a take complete, settings and pairing kept. Lowest free internal memory after the same 50 rounds: 121 KB on 1.5.0, 230 KB on 1.6.0. The same code as a test build (main `16eb0e7`, no chip image, public test key) also passed the old `relay_only` setting erased at start (relay only, `POST /api/relay` off answers 409), the setup commands needing the token, Bluetooth switch rounds, an update over Wi-Fi between two test builds with a rollback, a stalled client, the setup page from a factory reset, BOOT pairing and unplugging the pedal (not repeated on the final image). A pedal cable replug within about 2 to 3 seconds with ToneStrand connected left the pedal silent, as on 1.5.0 (see Known issues). |
+| Build of 1.6.1's firmware (28 Dec 2026, version `1.6.0-pr33`, release key, one Box with an HX Stomp, installed over Wi-Fi from 1.6.0) | Confirmed after 47 s. Three cable pulls were counted exactly by `pedal.attached` and `pedal.gone` in `/api/diag`. The firmware source of 1.6.1 equals this build's; only the version, the docs and the release workflow differ. |
 
 ## Not tested yet
 

@@ -2,9 +2,17 @@
 
 Changes since the fork from the [Helrig Box](https://github.com/maveric1977/helrig-box) (see [PROVENANCE.md](PROVENANCE.md)). Dates are 2026.
 
-## Unreleased
+## 1.6.1 (28 Dec 2026): cable drops are counted once, a safer release build
 
-- Changed: `GET /api/diag` counts cable drops properly. `pedal` has two new numbers, `attached` (arrivals on the USB port) and `gone` (departures), so one unplug and replug is one drop whether or not ToneStrand was connected, and the pedal reported twice at start-up is one arrival. `appeared` stays for older ToneStrand versions. Host-tested; not yet checked on a Box with a real unplug. Docs: `firmware/docs/diag-protocol.md`.
+**What changes for a player:** the Box now counts the pedal's cable drops correctly, so ToneStrand's Gig check can say how often the pedal really dropped off the Box's USB port (before, one unplug and replug could count as two, and the pedal reported twice at start-up counted one more). Nothing else you use changes. A Box on 1.6.0 or 1.5.0 takes this over Wi-Fi from ToneStrand's update window; no cable is needed (the flash layout is unchanged).
+
+**Known issue (as in 1.5.0 and 1.6.0):** if the pedal's USB cable is plugged back in within about 2 to 3 seconds while ToneStrand is connected, the pedal can stay silent; leave the cable out for 5 seconds. See [troubleshooting](https://github.com/radioactivetoy/tonestrand-box/blob/main/docs/troubleshooting.md).
+
+**Not tested:** Bluetooth MIDI from a phone. Writing a blank Wi-Fi chip (the first install on a blank board): the updater's decisions are host-tested, but it has not written a chip on a Box in this version.
+
+- Changed: `GET /api/diag` counts cable drops properly. `pedal` has two new numbers, `attached` (arrivals on the USB port) and `gone` (departures), so one unplug and replug is one drop whether or not ToneStrand was connected, and the pedal reported twice at start-up is one arrival. `appeared` stays for older ToneStrand versions. Host-tested, and checked on a Box: three cable pulls were counted exactly (a test build of this firmware, installed over Wi-Fi from 1.6.0 and confirmed after 47 s). Docs: `firmware/docs/diag-protocol.md`.
+- The release workflow is split by what each part may do: the job that builds the firmware (ESP-IDF, crates, third-party actions) has a read-only token and no secret; the update signing key goes only to a key check before the build and to a signing job that builds nothing; only the last job can write to the repository (create the release, start the web installer's redeploy). Third-party actions are pinned by commit. A run started by hand signs and checks the files and stops before creating a release. The firmware inside is the same code as the tested build.
+- Fix: the 1.6.0 release text pointed at the wrong bullet and had a link that did not resolve; corrected in this changelog.
 
 ## 1.6.0 (28 Dec 2026): the old editor is gone, a smaller and leaner Box
 
